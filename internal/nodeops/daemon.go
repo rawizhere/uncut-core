@@ -47,6 +47,15 @@ func mtprotoSpec(settings *config.Settings, logsDir string) supervisor.ProcessSp
 	}
 }
 
+func tproxySpec(opts setup.Options, logsDir string) supervisor.ProcessSpec {
+	return supervisor.ProcessSpec{
+		Name:    "tproxy-server",
+		Command: "tproxy-server",
+		Args:    []string{"-config", filepath.Join(opts.InstallDir, "tproxy/config.json")},
+		LogPath: filepath.Join(logsDir, "tproxy-server.log"),
+	}
+}
+
 // singboxSpec resolves the binary at each call: a Maintenance-installed copy on the volume wins over the image pin.
 func singboxSpec(settings *config.Settings, opts setup.Options, logsDir string) supervisor.ProcessSpec {
 	spec := supervisor.ProcessSpec{
@@ -80,14 +89,11 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 		Command: "nginx",
 		Args:    []string{"-g", "daemon off;"},
 	})
-	// The FakeTLS branch is sing-box's mtproxy inbound, applied by the sing-box reload; this instance only serves the bridge.
-	sup.AddProcess(mtprotoSpec(&settings, logsDir))
-	sup.AddProcess(supervisor.ProcessSpec{
-		Name:    "tproxy-server",
-		Command: "tproxy-server",
-		Args:    []string{"-config", filepath.Join(opts.InstallDir, "tproxy/config.json")},
-		LogPath: filepath.Join(logsDir, "tproxy-server.log"),
-	})
+	// The FakeTLS branch is sing-box's mtproxy inbound, applied by the sing-box reload; these two only serve the Telegram web proxy bridge.
+	if settings.WebProxyEnabled() {
+		sup.AddProcess(mtprotoSpec(&settings, logsDir))
+		sup.AddProcess(tproxySpec(opts, logsDir))
+	}
 	// CoreDNS serves the private DoH endpoint on loopback; nginx is the only client, so the endpoint adds no port on the node's face.
 	sup.AddProcess(supervisor.ProcessSpec{
 		Name:    "coredns",
@@ -96,7 +102,7 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 		LogPath: filepath.Join(logsDir, "coredns.log"),
 	})
 
-	// rebuild is the one write path: commands reach it through /reload, the ACME loop after an issuance. It re-reads the settings, so the specs follow sync-ip, set-sni and set-protocols.
+	// rebuild is the one write path: commands reach it through /reload, the ACME loop after an issuance. It re-reads the settings, so the specs follow sync-ip, set-sni, set-protocols and set-webproxy.
 	var mu sync.Mutex
 	rebuild := func(ctx context.Context, restart []string) error {
 		mu.Lock()
@@ -108,10 +114,18 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 		if err != nil {
 			return err
 		}
-		for _, spec := range []supervisor.ProcessSpec{singboxSpec(&s, opts, logsDir), mtprotoSpec(&s, logsDir)} {
-			if sup.Respec(spec) && !slices.Contains(restart, spec.Name) {
-				restart = append(restart, spec.Name)
+		if sup.Respec(singboxSpec(&s, opts, logsDir)) && !slices.Contains(restart, "sing-box") {
+			restart = append(restart, "sing-box")
+		}
+		if s.WebProxyEnabled() {
+			for _, spec := range []supervisor.ProcessSpec{mtprotoSpec(&s, logsDir), tproxySpec(opts, logsDir)} {
+				if sup.EnsureProcess(spec) && !slices.Contains(restart, spec.Name) {
+					restart = append(restart, spec.Name)
+				}
 			}
+		} else {
+			sup.RemoveProcess("tproxy-server")
+			sup.RemoveProcess("mtproto-proxy")
 		}
 		for _, name := range restart {
 			if err := sup.RestartProcess(name); err != nil {
@@ -130,17 +144,19 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 	defer sup.StopAll()
 
 	// Bridge failure modes look identical from outside; this logs which.
-	go func() {
-		if err := tproxy.CheckBridge(ctx, settings.Domain, settings.WebProxySecret); err != nil {
-			slog.Warn("Telegram bridge self-check failed", "error", err)
-			return
-		}
-		if err := tproxy.CheckBackend(ctx, ""); err != nil {
-			slog.Warn("Telegram bridge serves its page but the backend is down", "error", err)
-			return
-		}
-		slog.Info("Telegram bridge self-check passed", "domain", settings.Domain)
-	}()
+	if settings.WebProxyEnabled() {
+		go func() {
+			if err := tproxy.CheckBridge(ctx, settings.Domain, settings.WebProxySecret); err != nil {
+				slog.Warn("Telegram bridge self-check failed", "error", err)
+				return
+			}
+			if err := tproxy.CheckBackend(ctx, ""); err != nil {
+				slog.Warn("Telegram bridge serves its page but the backend is down", "error", err)
+				return
+			}
+			slog.Info("Telegram bridge self-check passed", "domain", settings.Domain)
+		}()
+	}
 
 	go acme.Maintain(ctx, func() (*acme.Manager, error) {
 		s, err := setup.Load(store, opts)
@@ -156,6 +172,9 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 	})
 
 	go tproxy.MaintainTelegramSecrets(ctx, func() {
+		if _, active := sup.GetStatus()["mtproto-proxy"]; !active {
+			return
+		}
 		if err := sup.RestartProcess("mtproto-proxy"); err != nil {
 			slog.Warn("Failed to restart mtproto-proxy after a Telegram config refresh", "error", err)
 			return

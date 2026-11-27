@@ -563,6 +563,7 @@ func (m *Menu) showMaintenanceMenu(ctx context.Context) {
 						huh.NewOption("8. Set Hysteria 2 Hop Ports", "hysteria_hop"),
 						huh.NewOption("9. Set AmneziaWG Port", "awg_port"),
 						huh.NewOption("10. Set External TLS Port", "tls_port"),
+						huh.NewOption("11. Toggle Telegram Web Proxy", "webproxy"),
 						huh.NewOption("0. Back", "back"),
 					).
 					Value(&mAction),
@@ -598,6 +599,8 @@ func (m *Menu) showMaintenanceMenu(ctx context.Context) {
 			m.setAmneziaWGPort(ctx)
 		case "tls_port":
 			m.setTLSPort(ctx)
+		case "webproxy":
+			m.toggleWebProxy(ctx)
 		}
 	}
 }
@@ -996,4 +999,32 @@ func (m *Menu) setTLSPort(ctx context.Context) {
 	}
 	fmt.Printf("\nExternal TLS port set to %d; subscriptions rebuilt.\n", applied)
 	fmt.Printf("Open and redirect it on the host: TLSPORT=%d deployments/host.sh\n", applied)
+}
+
+func (m *Menu) toggleWebProxy(ctx context.Context) {
+	enabled := m.current().WebProxyEnabled()
+	action := "Disable"
+	if !enabled {
+		action = "Enable"
+	}
+	var confirm bool
+	cForm := huh.NewForm(
+		huh.NewGroup(
+			huh.NewConfirm().
+				Title(fmt.Sprintf("%s Telegram Web Proxy (tproxy-server + mtproto-proxy)?", action)).
+				Value(&confirm),
+		),
+	)
+	if err := cForm.Run(); err != nil || !confirm {
+		return
+	}
+	if err := nodeops.SetWebProxyEnabled(ctx, m.store, m.opts, !enabled); err != nil {
+		fmt.Printf("Error: %v\n", err)
+		return
+	}
+	if !enabled {
+		fmt.Println("\nTelegram Web Proxy enabled.")
+	} else {
+		fmt.Println("\nTelegram Web Proxy disabled.")
+	}
 }

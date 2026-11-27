@@ -160,6 +160,7 @@ func Load(store *db.Store, opts Options) (config.Settings, error) {
 		Fingerprint:        cmp.Or(get(store, "fingerprint"), config.DefaultFingerprint),
 		MTProtoRawSecret:   get(store, "mtproto_raw_secret"),
 		WebProxySecret:     get(store, "webproxy_secret"),
+		WebProxyDisabled:   get(store, "webproxy_disabled") == "1",
 		MTProtoTLSDomain:   get(store, "mtproto_tls_domain"),
 		AmneziaWGPrivKey:   get(store, "awg_private_key"),
 		AmneziaWGPubKey:    get(store, "awg_public_key"),
@@ -247,13 +248,16 @@ func RebuildAll(ctx context.Context, store *db.Store, sup *supervisor.Supervisor
 		return fmt.Errorf("nginx config: %w", err)
 	}
 
-	tpFiles, err := tproxy.Files(opts.InstallDir, settings.Domain, settings.WebProxySecret, tproxy.DefaultPublicDir)
-	if err != nil {
-		return fmt.Errorf("render tproxy config: %w", err)
-	}
-	tpChanged, err := writeChecked(tpFiles, 0o600, nil)
-	if err != nil {
-		return fmt.Errorf("tproxy config: %w", err)
+	tpChanged := false
+	if settings.WebProxyEnabled() {
+		tpFiles, err := tproxy.Files(opts.InstallDir, settings.Domain, settings.WebProxySecret, tproxy.DefaultPublicDir)
+		if err != nil {
+			return fmt.Errorf("render tproxy config: %w", err)
+		}
+		tpChanged, err = writeChecked(tpFiles, 0o600, nil)
+		if err != nil {
+			return fmt.Errorf("tproxy config: %w", err)
+		}
 	}
 
 	// Subscriptions last: they must never advertise a config that failed its check.
@@ -269,7 +273,7 @@ func RebuildAll(ctx context.Context, store *db.Store, sup *supervisor.Supervisor
 		if err := sup.ReloadNginx(); err != nil {
 			slog.Warn("Failed to reload nginx", "error", err)
 		}
-		if tpChanged {
+		if settings.WebProxyEnabled() && tpChanged {
 			if err := sup.RestartProcess("tproxy-server"); err != nil {
 				slog.Warn("Failed to restart tproxy-server after its config changed", "error", err)
 			}
@@ -362,6 +366,7 @@ func generatorOptions(settings config.Settings, opts Options) nginx.GeneratorOpt
 		Transport:         settings.Transport,
 		RealityServerName: settings.RealityServerName,
 		MTProtoTLSDomain:  settings.MTProtoTLSDomain,
+		WebProxyEnabled:   settings.WebProxyEnabled(),
 	}
 }
 

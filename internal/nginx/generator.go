@@ -31,6 +31,7 @@ type GeneratorOptions struct {
 	// RealityServerName: the SNI routed to the reality inbound, not https.
 	RealityServerName string
 	MTProtoTLSDomain  string
+	WebProxyEnabled   bool
 }
 
 // conf.d always exists: the image installs nginx.org nginx.
@@ -133,6 +134,7 @@ func GenerateServerConfig(opts GeneratorOptions) string {
 		WS:           active[string(config.ProtoVLESSWS)],
 		Upgrade:      active[string(config.ProtoVLESSHTTPUpgrade)],
 		GRPC:         active[string(config.ProtoVLESSGRPC)],
+		WebProxy:     opts.WebProxyEnabled,
 		Cert:         certful,
 		Domain:       opts.Domain,
 		WebRoot:      opts.WebRoot,
@@ -333,7 +335,7 @@ server {
         access_log {{.LogDir}}/probe.log combined if=$log_probe;
     }
 
-{{end}}    location /api/v1/ {
+{{end}}{{if .WebProxy}}    location /api/v1/ {
         proxy_pass http://127.0.0.1:{{.TelegramPort}};
         # tproxy's own error page must not stand out from any other miss.
         proxy_intercept_errors on;
@@ -365,7 +367,7 @@ server {
         return 404;
     }
 
-    # Nothing is published; a stock 404 is the norm and doesn't correlate nodes.
+{{end}}    # Nothing is published; a stock 404 is the norm and doesn't correlate nodes.
     location / {
         return 404;
     }
@@ -375,6 +377,7 @@ server {
 // serverData carries every named field the server template renders; the named form kills the positional-argument bug class the Sprintf chain had.
 type serverData struct {
 	XHTTP, WS, Upgrade, GRPC bool
+	WebProxy                 bool
 	Cert                     bool
 	Domain                   string
 	WebRoot                  string

@@ -181,6 +181,9 @@ func checkTransports(settings config.Settings) []Check {
 }
 
 func checkBridge(ctx context.Context, settings config.Settings) Check {
+	if !settings.WebProxyEnabled() {
+		return Check{Name: "tg bridge", Pass: true, Detail: "disabled"}
+	}
 	// CheckBridge retries for a starting daemon; a doctor run waits 10s at most.
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
