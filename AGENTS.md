@@ -90,6 +90,9 @@ transports, the Telegram bridge, subscriptions, sysctls, and swap. Host-level
 - Protocols: `raw set-protocols --protocols ...` (and TUI `6. Inbound Protocols`)
   toggles active server transports (for example, turning off `vless-ws` and
   `vless-grpc` without code changes).
+- Telegram Web Proxy: `raw set-webproxy --off` / `--on` (and TUI `Maintenance`)
+  stops or starts `tproxy-server` + `mtproto-proxy` and removes or restores the
+  `/?bridge=` nginx route while keeping `webproxy_secret` intact.
 - Client toggle: `raw disable <name>` and `raw enable <name>` (and TUI
   `Client Details`) turn a client off in `sing-box` and empty its subscription
   while preserving its UUID, AWG keys, and subscription URL.

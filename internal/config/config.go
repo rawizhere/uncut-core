@@ -211,6 +211,8 @@ type Settings struct {
 	MTProtoRawSecret  string   `json:"mtproto_raw_secret,omitempty"`
 	// WebProxySecret: the tproxy bridge's own 16 bytes, so a leaked webproxy link cannot open the FakeTLS branch.
 	WebProxySecret string `json:"webproxy_secret,omitempty"`
+	// WebProxyDisabled turns off tproxy-server, mtproto-proxy, and the nginx /?bridge= route while preserving WebProxySecret.
+	WebProxyDisabled bool `json:"webproxy_disabled,omitempty"`
 	// Fingerprint is the uTLS fingerprint clients put in their ClientHello; a client-side parameter, the server never sees it.
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// MTProtoTLSDomain is the optional third-party domain for the FakeTLS branch. Empty means the branch is off.
@@ -241,6 +243,11 @@ func (s Settings) ExternalTLSPort() int {
 		return s.TLSPort
 	}
 	return DefaultTLSPort
+}
+
+// WebProxyEnabled reports whether the Telegram Web Proxy bridge (tproxy-server + mtproto-proxy) is enabled.
+func (s Settings) WebProxyEnabled() bool {
+	return !s.WebProxyDisabled
 }
 
 // HTTPSHost returns Domain or Domain:port when a non-default external TLS port is set.

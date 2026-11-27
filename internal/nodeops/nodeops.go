@@ -67,7 +67,9 @@ type Info struct {
 	Protocols    []string `json:"protocols"`
 	Clients      int      `json:"clients"`
 	CertExpires  string   `json:"cert_expires"`
-	// BridgeURL is the masked Telegram web-proxy page; empty without a secret.
+	// WebProxyEnabled reports whether tproxy-server and mtproto-proxy are active.
+	WebProxyEnabled bool `json:"webproxy_enabled"`
+	// BridgeURL is the masked Telegram web-proxy page; empty when disabled or without a secret.
 	BridgeURL string `json:"bridge_url"`
 	// WebProxyURL is the tg://webproxy link carrying the marked secret.
 	WebProxyURL string `json:"webproxy_url"`
@@ -398,7 +400,7 @@ func GetInfo(store *db.Store, opts setup.Options) (*Info, error) {
 
 	tlsPort := settings.ExternalTLSPort()
 	bridgeURL, webproxyURL, mtprotoURL := "", "", ""
-	if settings.WebProxySecret != "" {
+	if settings.WebProxyEnabled() && settings.WebProxySecret != "" {
 		bridgeURL = links.BridgeURL(settings.Domain, tlsPort, settings.WebProxySecret)
 		webproxyURL = links.WebProxyURL(settings.Domain, tlsPort, settings.WebProxySecret)
 	}
@@ -416,6 +418,7 @@ func GetInfo(store *db.Store, opts setup.Options) (*Info, error) {
 		Protocols:           settings.Protocols,
 		Clients:             len(clients),
 		CertExpires:         certExpires,
+		WebProxyEnabled:     settings.WebProxyEnabled(),
 		BridgeURL:           bridgeURL,
 		WebProxyURL:         webproxyURL,
 		MTProtoTLSDomain:    settings.MTProtoTLSDomain,
@@ -541,6 +544,22 @@ func SetTLSPort(ctx context.Context, store *db.Store, opts setup.Options, port i
 		return 0, fmt.Errorf("rebuild configs: %w", err)
 	}
 	return applied, nil
+}
+
+// SetWebProxyEnabled turns the Telegram Web Proxy bridge (tproxy-server, mtproto-proxy, and nginx /?bridge=) on or off.
+// The stored webproxy_secret stays intact, so re-enabling restores the same bridge and tg://webproxy URLs.
+func SetWebProxyEnabled(ctx context.Context, store *db.Store, opts setup.Options, enabled bool) error {
+	value := ""
+	if !enabled {
+		value = "1"
+	}
+	if err := store.SetSetting("webproxy_disabled", value); err != nil {
+		return fmt.Errorf("save webproxy state: %w", err)
+	}
+	if err := setup.Reload(ctx); err != nil {
+		return fmt.Errorf("rebuild configs: %w", err)
+	}
+	return nil
 }
 
 // SetHysteria2HopPorts stores the Hysteria2 UDP port-hopping range ("from:to"); an empty range resets to the default.

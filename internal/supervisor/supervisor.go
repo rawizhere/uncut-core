@@ -186,6 +186,55 @@ func (s *Supervisor) Respec(spec ProcessSpec) bool {
 	return true
 }
 
+// EnsureProcess registers and starts spec if absent; if already present, it updates the spec and reports whether a restart is needed.
+func (s *Supervisor) EnsureProcess(spec ProcessSpec) bool {
+	s.mu.Lock()
+	if _, ok := s.processes[spec.Name]; !ok {
+		mp := &ManagedProcess{
+			Spec:    spec,
+			Backoff: time.Second,
+		}
+		s.processes[spec.Name] = mp
+		s.startProcess(spec.Name, mp)
+		s.mu.Unlock()
+		return false
+	}
+	s.mu.Unlock()
+	return s.Respec(spec)
+}
+
+// RemoveProcess stops a registered process (if running) and removes it from supervision so /healthz and crash-restarts no longer track it.
+func (s *Supervisor) RemoveProcess(name string) {
+	s.mu.Lock()
+	mp, ok := s.processes[name]
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	mp.restarting = true
+	done := mp.done
+	var proc *os.Process
+	if mp.Running && mp.Cmd != nil && mp.Cmd.Process != nil {
+		proc = mp.Cmd.Process
+		slog.Info("Stopping removed process", "process", name, "pid", proc.Pid)
+		_ = proc.Signal(syscall.SIGTERM)
+	}
+	delete(s.processes, name)
+	s.mu.Unlock()
+
+	if proc != nil && done != nil {
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			_ = proc.Kill()
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+			}
+		}
+	}
+}
+
 func (s *Supervisor) ReloadSingBox() error {
 	s.mu.Lock()
 	mp, ok := s.processes["sing-box"]

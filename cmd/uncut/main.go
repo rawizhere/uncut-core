@@ -81,6 +81,7 @@ func main() {
 	rootCmd.AddCommand(breaking(rotateSubCmd()))
 	rootCmd.AddCommand(setProtocolsCmd())
 	rootCmd.AddCommand(setClientProtocolsCmd())
+	rootCmd.AddCommand(setWebProxyCmd())
 	rootCmd.AddCommand(breaking(setMTProtoTLSCmd()))
 	rootCmd.AddCommand(breaking(setSNICmd()))
 	rootCmd.AddCommand(setCertCmd())
@@ -527,7 +528,9 @@ func infoCmd() *cobra.Command {
 			fmt.Printf("protocols:     %s\n", strings.Join(info.Protocols, ", "))
 			fmt.Printf("clients:       %d\n", info.Clients)
 			fmt.Printf("cert expires:  %s\n", info.CertExpires)
-			if info.WebProxyURL != "" {
+			if !info.WebProxyEnabled {
+				fmt.Println("tg web proxy:  off (raw set-webproxy --on)")
+			} else if info.WebProxyURL != "" {
 				fmt.Printf("tg web proxy:  %s\n", info.WebProxyURL)
 				fmt.Printf("bridge page:   %s\n", info.BridgeURL)
 			}
@@ -727,6 +730,56 @@ func setTLSPortCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().IntVar(&port, "port", 0, "TCP port, 1..65535 (0 or 443 = default 443)")
+	return cmd
+}
+
+func setWebProxyCmd() *cobra.Command {
+	var on, off bool
+	cmd := &cobra.Command{
+		Use:   "set-webproxy [on|off]",
+		Short: "Enable or disable the Telegram Web Proxy bridge (tproxy-server and mtproto-proxy)",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if on && off {
+				return fmt.Errorf("pass either --on or --off, not both")
+			}
+			var enabled bool
+			switch {
+			case on:
+				if len(args) > 0 {
+					return fmt.Errorf("give the state either as an argument or with --on/--off, not both")
+				}
+				enabled = true
+			case off:
+				if len(args) > 0 {
+					return fmt.Errorf("give the state either as an argument or with --on/--off, not both")
+				}
+				enabled = false
+			case len(args) == 1:
+				switch strings.ToLower(strings.TrimSpace(args[0])) {
+				case "on", "enable", "true", "1":
+					enabled = true
+				case "off", "disable", "false", "0":
+					enabled = false
+				default:
+					return fmt.Errorf("expected on or off, got %q", args[0])
+				}
+			default:
+				return fmt.Errorf("pass on/off or --on/--off")
+			}
+			if err := nodeops.SetWebProxyEnabled(cmd.Context(), store, opts, enabled); err != nil {
+				return err
+			}
+			if enabled {
+				fmt.Println("Telegram Web Proxy enabled: tproxy-server, mtproto-proxy, and /?bridge= are active")
+			} else {
+				fmt.Println("Telegram Web Proxy disabled: tproxy-server and mtproto-proxy stopped, /?bridge= removed")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&on, "on", false, "enable Telegram Web Proxy")
+	cmd.Flags().BoolVar(&off, "off", false, "disable Telegram Web Proxy")
 	return cmd
 }
 
