@@ -21,11 +21,14 @@ func DeriveCapability(domain, secretHex string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// BridgeURL: https + the node's domain + a capability only its secret produces.
-func BridgeURL(domain, secretHex string) string {
+// BridgeURL: https + the node's domain (with :port when non-443) + a capability only its secret produces.
+func BridgeURL(domain string, port int, secretHex string) string {
 	cap := DeriveCapability(domain, secretHex)
 	if cap == "" {
 		return ""
+	}
+	if port > 0 && port != 443 {
+		return fmt.Sprintf("https://%s:%d/?bridge=%s", domain, port, cap)
 	}
 	return fmt.Sprintf("https://%s/?bridge=%s", domain, cap)
 }
@@ -36,16 +39,22 @@ func MTProtoFakeTLSSecret(raw, tlsDomain string) string {
 }
 
 // TMeProxyURL is the t.me frontend form of the FakeTLS proxy link.
-func TMeProxyURL(fqdn, secret string) string {
-	return fmt.Sprintf("https://t.me/proxy?server=%s&port=443&secret=%s", fqdn, secret)
+func TMeProxyURL(fqdn string, port int, secret string) string {
+	if port <= 0 {
+		port = 443
+	}
+	return fmt.Sprintf("https://t.me/proxy?server=%s&port=%d&secret=%s", fqdn, port, secret)
 }
 
 // WebProxyURL is the tg://webproxy link for the tproxy bridge; the client derives the bridge capability locally from the secret.
 // Secret form: raw 16-byte hex. The Android WEB Proxy field rejects the 0x70-marked base64 form (it validates exactly 16 bytes); hex works everywhere.
-func WebProxyURL(domain, rawHex string) string {
+func WebProxyURL(domain string, port int, rawHex string) string {
 	secret := strings.ToLower(strings.TrimSpace(rawHex))
 	if _, err := hex.DecodeString(secret); err != nil || len(secret) != 32 {
 		return ""
 	}
-	return fmt.Sprintf("tg://webproxy?server=%s&port=443&secret=%s", domain, secret)
+	if port <= 0 {
+		port = 443
+	}
+	return fmt.Sprintf("tg://webproxy?server=%s&port=%d&secret=%s", domain, port, secret)
 }

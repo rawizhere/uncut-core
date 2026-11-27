@@ -220,7 +220,10 @@ type Settings struct {
 	AmneziaWGPubKey    string `json:"awg_pub_key,omitempty"`
 	AmneziaWGHeaderKey string `json:"awg_header_key,omitempty"`
 	// AWGPort is the stored awg_port setting; 0 means the default listen port.
-	AWGPort   int                  `json:"awg_port,omitempty"`
+	AWGPort int `json:"awg_port,omitempty"`
+	// TLSPort is the external TCP port clients connect to; 0 or 443 means the default 443.
+	// Non-443 ports rely on a host iptables REDIRECT onto 443 so nginx stays unchanged.
+	TLSPort   int                  `json:"tls_port,omitempty"`
 	Transport *transport.Transport `json:"transport,omitempty"`
 }
 
@@ -230,6 +233,35 @@ func (s Settings) AmneziaWGPort() int {
 		return s.AWGPort
 	}
 	return DefaultAmneziaWGPort
+}
+
+// ExternalTLSPort resolves the external TCP port for TLS transports, subscriptions, DoH, and Telegram links.
+func (s Settings) ExternalTLSPort() int {
+	if s.TLSPort > 0 {
+		return s.TLSPort
+	}
+	return DefaultTLSPort
+}
+
+// HTTPSHost returns Domain or Domain:port when a non-default external TLS port is set.
+func (s Settings) HTTPSHost() string {
+	if p := s.ExternalTLSPort(); p != DefaultTLSPort {
+		return fmt.Sprintf("%s:%d", s.Domain, p)
+	}
+	return s.Domain
+}
+
+// ValidateTLSPort validates an external TCP TLS port; 443 is the default, and ports owned by SSH/ACME/MTProto are rejected.
+func ValidateTLSPort(port int) error {
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("port must be 1..65535")
+	}
+	for _, taken := range []int{22, 80, 2398, 2399} {
+		if port == taken {
+			return fmt.Errorf("port %d is reserved on the node", port)
+		}
+	}
+	return nil
 }
 
 // ValidateAWGPort rejects ports the node or the host layer already owns: the TCP 443 split, Hysteria2's UDP 443, its hop DNAT and the loopback listeners.
@@ -295,6 +327,8 @@ func parsePortRange(raw string) (int, int, error) {
 const (
 	DefaultDomain = "node.example.com"
 	DefaultSNI    = "www.samsung.com"
+	// DefaultTLSPort is the standard HTTPS/TLS entrypoint on TCP 443.
+	DefaultTLSPort = 443
 	// Hysteria2 owns UDP 443 (the splitter is TCP-only); 8443 stays loopback.
 	Hysteria2Port = "443"
 	// Hysteria2HopPortsDefault: the DNAT range install.sh sets up on the host.

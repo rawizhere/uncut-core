@@ -168,6 +168,9 @@ func Load(store *db.Store, opts Options) (config.Settings, error) {
 	if p, err := strconv.Atoi(get(store, "awg_port")); err == nil {
 		settings.AWGPort = p
 	}
+	if p, err := strconv.Atoi(get(store, "tls_port")); err == nil {
+		settings.TLSPort = p
+	}
 
 	settings.Transport, err = loadTransport(store)
 	if err != nil {

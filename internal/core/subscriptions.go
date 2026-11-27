@@ -42,10 +42,10 @@ func IsValidTag(s string) bool {
 func GenerateVLESSRealityLink(client config.Client, s config.Settings) string {
 	// Link SNI must match the stream splitter's map; the transport is its source.
 	sni := s.RealityServerName
-	// 8443 is the loopback reality inbound; 443 is shared with nginx by SNI split.
+	// 8443 is the loopback reality inbound; external TCP port (default 443) reaches nginx SNI split.
 	return fmt.Sprintf(
-		"vless://%s@%s:443?type=tcp&encryption=none&security=reality&pbk=%s&fp=%s&sni=%s&sid=%s&spx=%%2F&flow=xtls-rprx-vision#%s",
-		client.UUID, s.Domain, s.RealityPubKey, s.Fingerprint, sni, s.RealityShortID, linkLabel(client.Name, "reality", s.Tag),
+		"vless://%s@%s:%d?type=tcp&encryption=none&security=reality&pbk=%s&fp=%s&sni=%s&sid=%s&spx=%%2F&flow=xtls-rprx-vision#%s",
+		client.UUID, s.Domain, s.ExternalTLSPort(), s.RealityPubKey, s.Fingerprint, sni, s.RealityShortID, linkLabel(client.Name, "reality", s.Tag),
 	)
 }
 
@@ -76,8 +76,8 @@ func GenerateVLESSWSLink(client config.Client, s config.Settings) string {
 	encodedPath := url.PathEscape(path)
 	// No ed: some converters drop early_data_header_name and build a dead ws outbound.
 	return fmt.Sprintf(
-		"vless://%s@%s:443?type=ws&security=tls&path=%s&encryption=none&fp=%s#%s",
-		client.UUID, s.Domain, encodedPath, s.Fingerprint, linkLabel(client.Name, "ws", s.Tag),
+		"vless://%s@%s:%d?type=ws&security=tls&path=%s&encryption=none&fp=%s#%s",
+		client.UUID, s.Domain, s.ExternalTLSPort(), encodedPath, s.Fingerprint, linkLabel(client.Name, "ws", s.Tag),
 	)
 }
 
@@ -98,8 +98,8 @@ func GenerateXHTTPStealthLink(client config.Client, s config.Settings) string {
 	path := s.Transport.XHTTPPath()
 	encodedPath := url.PathEscape(path)
 	return fmt.Sprintf(
-		"vless://%s@%s:443?type=xhttp&security=tls&path=%s&encryption=none&mode=packet-up&host=%s&fp=%s&extra=%s#%s",
-		client.UUID, s.Domain, encodedPath, s.Domain, s.Fingerprint, xhttpExtra(), linkLabel(client.Name, "xhttp", s.Tag),
+		"vless://%s@%s:%d?type=xhttp&security=tls&path=%s&encryption=none&mode=packet-up&host=%s&fp=%s&extra=%s#%s",
+		client.UUID, s.Domain, s.ExternalTLSPort(), encodedPath, s.Domain, s.Fingerprint, xhttpExtra(), linkLabel(client.Name, "xhttp", s.Tag),
 	)
 }
 
@@ -107,15 +107,15 @@ func GenerateVLESSHTTPUpgradeLink(client config.Client, s config.Settings) strin
 	path := s.Transport.UpgradePath()
 	encodedPath := url.PathEscape(path)
 	return fmt.Sprintf(
-		"vless://%s@%s:443?type=httpupgrade&security=tls&path=%s&encryption=none&host=%s&fp=%s#%s",
-		client.UUID, s.Domain, encodedPath, s.Domain, s.Fingerprint, linkLabel(client.Name, "httpupgrade", s.Tag),
+		"vless://%s@%s:%d?type=httpupgrade&security=tls&path=%s&encryption=none&host=%s&fp=%s#%s",
+		client.UUID, s.Domain, s.ExternalTLSPort(), encodedPath, s.Domain, s.Fingerprint, linkLabel(client.Name, "httpupgrade", s.Tag),
 	)
 }
 
 func GenerateVLESSGRPCLink(client config.Client, s config.Settings) string {
 	return fmt.Sprintf(
-		"vless://%s@%s:443?type=grpc&security=tls&serviceName=%s&encryption=none&host=%s&fp=%s#%s",
-		client.UUID, s.Domain, s.Transport.GRPCService(), s.Domain, s.Fingerprint, linkLabel(client.Name, "grpc", s.Tag),
+		"vless://%s@%s:%d?type=grpc&security=tls&serviceName=%s&encryption=none&host=%s&fp=%s#%s",
+		client.UUID, s.Domain, s.ExternalTLSPort(), s.Transport.GRPCService(), s.Domain, s.Fingerprint, linkLabel(client.Name, "grpc", s.Tag),
 	)
 }
 
