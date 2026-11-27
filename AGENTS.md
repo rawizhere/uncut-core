@@ -102,10 +102,10 @@ transports, the Telegram bridge, subscriptions, sysctls, and swap. Host-level
 - Commands update SQLite and ask the daemon to reload; when the daemon is down,
   they report it and changes apply on its next start.
 - Re-running `install.sh` rewrites `.env` from flags. Never use it to update.
-- Host layer (ufw, `$HOP/udp` redirect onto 443, `AWGPORT/udp`, fail2ban, time
+- Host layer (ufw, `$HOP/udp` redirect onto 443, `AWGPORT/udp`, optional `TLSPORT/tcp` redirect onto 443, fail2ban, time
   sync) lives in `deployments/host.sh`. It is idempotent and resets ufw to the
   node rule set. Re-run it after changing ports:
-  `curl -fsSL https://raw.githubusercontent.com/rawizhere/uncut-core/main/deployments/host.sh | HOP=<from:to> AWGPORT=<port> sh`.
+  `curl -fsSL https://raw.githubusercontent.com/rawizhere/uncut-core/main/deployments/host.sh | HOP=<from:to> AWGPORT=<port> TLSPORT=<port> sh`.
   Never install `iptables-persistent`, because `apt` removes `ufw` for it.
 
 ## Breaking operations
@@ -120,5 +120,6 @@ without `--yes`. Run them only on explicit operator request:
 - `raw set-obfs` changes or clears Hysteria2 salamander obfs (`--clear`).
 - `raw set-hop-ports` sets a new Hysteria2 UDP hop range (`from:to`); issued `hy2://` links keep the old `mport=` range.
 - `raw set-awg-port` sets a new AmneziaWG UDP port and invalidates issued `wireguard://` links.
+- `raw set-tls-port` sets a new external TCP TLS port for links, subscriptions, DoH, and Telegram proxy URLs (0 or 443 resets to 443).
 - `raw del`, `raw rotate-sub` affect one client.
 - `raw restore <file>` replaces SQLite settings and clients from a backup.

@@ -562,6 +562,7 @@ func (m *Menu) showMaintenanceMenu(ctx context.Context) {
 						huh.NewOption("7. Set Hysteria 2 Obfs / h3 Posture", "hysteria_obfs"),
 						huh.NewOption("8. Set Hysteria 2 Hop Ports", "hysteria_hop"),
 						huh.NewOption("9. Set AmneziaWG Port", "awg_port"),
+						huh.NewOption("10. Set External TLS Port", "tls_port"),
 						huh.NewOption("0. Back", "back"),
 					).
 					Value(&mAction),
@@ -595,6 +596,8 @@ func (m *Menu) showMaintenanceMenu(ctx context.Context) {
 			m.setHysteriaHopPorts(ctx)
 		case "awg_port":
 			m.setAmneziaWGPort(ctx)
+		case "tls_port":
+			m.setTLSPort(ctx)
 		}
 	}
 }
@@ -753,7 +756,7 @@ func printQR(url string) {
 // subscriptionURL renders the subscription URL with the node's stored transport.
 func (m *Menu) subscriptionURL(subHash string) string {
 	if settings := m.loaded(); settings != nil && settings.Transport != nil {
-		return settings.Transport.SubURL(settings.Domain, subHash)
+		return settings.Transport.SubURL(settings.HTTPSHost(), subHash)
 	}
 	// No settings, no URL: a built-in default would be a link that dies the moment the real transport loads.
 	return ""
@@ -948,4 +951,49 @@ func (m *Menu) setAmneziaWGPort(ctx context.Context) {
 	fmt.Printf("\nAmneziaWG port set to %d; configs rebuilt.\n", port)
 	fmt.Printf("Open it on the host: AWGPORT=%d deployments/host.sh\n", port)
 	fmt.Println("wireguard:// links already issued carry the old port and must be re-issued.")
+}
+
+func (m *Menu) setTLSPort(ctx context.Context) {
+	s := m.current()
+	current := s.ExternalTLSPort()
+	fmt.Printf("\nCurrent external TLS port: %d (default %d)\n", current, config.DefaultTLSPort)
+
+	var portStr string
+	form := huh.NewInput().Title("New external TCP port (0 or 443 resets to 443):").Value(&portStr)
+	if err := form.Run(); err != nil {
+		return
+	}
+	port, err := strconv.Atoi(strings.TrimSpace(portStr))
+	if err != nil || port < 0 || port > 65535 {
+		fmt.Println("Invalid port")
+		return
+	}
+
+	target := port
+	if port == 0 {
+		target = config.DefaultTLSPort
+	}
+	var confirm bool
+	cForm := huh.NewForm(
+		huh.NewGroup(
+			huh.NewConfirm().
+				Title(fmt.Sprintf("Change the external TLS port to %d? Refresh client subscriptions and Telegram links to use it.", target)).
+				Value(&confirm),
+		),
+	)
+	if err := cForm.Run(); err != nil || !confirm {
+		return
+	}
+
+	applied, err := nodeops.SetTLSPort(ctx, m.store, m.opts, port)
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		return
+	}
+	if applied == config.DefaultTLSPort {
+		fmt.Printf("\nExternal TLS port reset to %d; subscriptions rebuilt.\n", applied)
+		return
+	}
+	fmt.Printf("\nExternal TLS port set to %d; subscriptions rebuilt.\n", applied)
+	fmt.Printf("Open and redirect it on the host: TLSPORT=%d deployments/host.sh\n", applied)
 }

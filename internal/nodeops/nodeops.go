@@ -61,6 +61,7 @@ type Info struct {
 	Version string `json:"version"`
 	Tag     string `json:"tag"`
 	Domain  string `json:"domain"`
+	TLSPort int    `json:"tls_port"`
 	// TransportRev fingerprints the paths; change it and every link re-issues.
 	TransportRev string   `json:"transport_rev"`
 	Protocols    []string `json:"protocols"`
@@ -103,7 +104,7 @@ func AddClient(ctx context.Context, store *db.Store, opts setup.Options, name st
 		return nil, fmt.Errorf("rebuild configs: %w", err)
 	}
 
-	view := NewClientView(*client, settings.Domain, settings.Transport)
+	view := NewClientView(*client, settings.HTTPSHost(), settings.Transport)
 	return &view, nil
 }
 
@@ -128,7 +129,7 @@ func RotateSub(ctx context.Context, store *db.Store, opts setup.Options, name st
 		return nil, fmt.Errorf("rebuild configs: %w", err)
 	}
 
-	view := NewClientView(*client, settings.Domain, settings.Transport)
+	view := NewClientView(*client, settings.HTTPSHost(), settings.Transport)
 	return &view, nil
 }
 
@@ -277,7 +278,7 @@ func clientViewAfter(ctx context.Context, store *db.Store, opts setup.Options, u
 	if err != nil {
 		return nil, err
 	}
-	view := NewClientView(*client, settings.Domain, settings.Transport)
+	view := NewClientView(*client, settings.HTTPSHost(), settings.Transport)
 	return &view, nil
 }
 
@@ -309,7 +310,7 @@ func ListClients(ctx context.Context, store *db.Store, opts setup.Options) (*Cli
 
 	out := &ClientList{Domain: settings.Domain, MTProtoRawSecret: settings.MTProtoRawSecret}
 	for _, c := range clients {
-		out.Clients = append(out.Clients, NewClientView(c, settings.Domain, settings.Transport))
+		out.Clients = append(out.Clients, NewClientView(c, settings.HTTPSHost(), settings.Transport))
 	}
 	return out, nil
 }
@@ -395,13 +396,14 @@ func GetInfo(store *db.Store, opts setup.Options) (*Info, error) {
 		certExpires = expires.UTC().Format(time.RFC3339)
 	}
 
+	tlsPort := settings.ExternalTLSPort()
 	bridgeURL, webproxyURL, mtprotoURL := "", "", ""
 	if settings.WebProxySecret != "" {
-		bridgeURL = links.BridgeURL(settings.Domain, settings.WebProxySecret)
-		webproxyURL = links.WebProxyURL(settings.Domain, settings.WebProxySecret)
+		bridgeURL = links.BridgeURL(settings.Domain, tlsPort, settings.WebProxySecret)
+		webproxyURL = links.WebProxyURL(settings.Domain, tlsPort, settings.WebProxySecret)
 	}
 	if settings.MTProtoRawSecret != "" && settings.MTProtoTLSDomain != "" {
-		mtprotoURL = links.TMeProxyURL(settings.Domain,
+		mtprotoURL = links.TMeProxyURL(settings.Domain, tlsPort,
 			links.MTProtoFakeTLSSecret(settings.MTProtoRawSecret, settings.MTProtoTLSDomain))
 	}
 
@@ -409,6 +411,7 @@ func GetInfo(store *db.Store, opts setup.Options) (*Info, error) {
 		Version:             config.Version,
 		Tag:                 settings.Tag,
 		Domain:              settings.Domain,
+		TLSPort:             tlsPort,
 		TransportRev:        settings.Transport.Rev(),
 		Protocols:           settings.Protocols,
 		Clients:             len(clients),
@@ -419,7 +422,7 @@ func GetInfo(store *db.Store, opts setup.Options) (*Info, error) {
 		MTProtoURL:          mtprotoURL,
 		SingBoxVersion:      updater.CurrentVersion(opts.InstallDir),
 		SingBoxImageVersion: updater.ImageVersion(),
-		DohURL:              "https://" + settings.Domain + settings.Transport.DoHPath(),
+		DohURL:              "https://" + settings.HTTPSHost() + settings.Transport.DoHPath(),
 	}, nil
 }
 
@@ -517,6 +520,27 @@ func SetAmneziaWGPort(ctx context.Context, store *db.Store, opts setup.Options, 
 		return fmt.Errorf("rebuild configs: %w", err)
 	}
 	return nil
+}
+
+// SetTLSPort stores the external TCP port used in client links, subscriptions, DoH, and Telegram proxy URLs;
+// 0 or 443 resets to the default 443. Non-443 ports rely on a host iptables REDIRECT onto 443.
+func SetTLSPort(ctx context.Context, store *db.Store, opts setup.Options, port int) (int, error) {
+	value := ""
+	applied := config.DefaultTLSPort
+	if port != 0 && port != config.DefaultTLSPort {
+		if err := config.ValidateTLSPort(port); err != nil {
+			return 0, err
+		}
+		value = strconv.Itoa(port)
+		applied = port
+	}
+	if err := store.SetSetting("tls_port", value); err != nil {
+		return 0, fmt.Errorf("save tls port: %w", err)
+	}
+	if err := setup.Reload(ctx); err != nil {
+		return 0, fmt.Errorf("rebuild configs: %w", err)
+	}
+	return applied, nil
 }
 
 // SetHysteria2HopPorts stores the Hysteria2 UDP port-hopping range ("from:to"); an empty range resets to the default.

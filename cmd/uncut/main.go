@@ -88,6 +88,7 @@ func main() {
 	rootCmd.AddCommand(breaking(setObfsCmd()))
 	rootCmd.AddCommand(breaking(setHopPortsCmd()))
 	rootCmd.AddCommand(breaking(setAwgPortCmd()))
+	rootCmd.AddCommand(breaking(setTLSPortCmd()))
 	rootCmd.AddCommand(backupCmd())
 	rootCmd.AddCommand(breaking(restoreCmd()))
 
@@ -519,6 +520,9 @@ func infoCmd() *cobra.Command {
 			fmt.Printf("version:       %s\n", info.Version)
 			fmt.Printf("tag:           %s\n", info.Tag)
 			fmt.Printf("domain:        %s\n", info.Domain)
+			if info.TLSPort != 0 && info.TLSPort != config.DefaultTLSPort {
+				fmt.Printf("tls port:      %d\n", info.TLSPort)
+			}
 			fmt.Printf("transport rev: %s\n", info.TransportRev)
 			fmt.Printf("protocols:     %s\n", strings.Join(info.Protocols, ", "))
 			fmt.Printf("clients:       %d\n", info.Clients)
@@ -675,6 +679,54 @@ func setAwgPortCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().IntVar(&port, "port", 0, "UDP port, 1..65535 (0 = default 45820)")
+	return cmd
+}
+
+func setTLSPortCmd() *cobra.Command {
+	var port int
+	cmd := &cobra.Command{
+		Use:   "set-tls-port [port]",
+		Short: "Set the external TCP TLS port for links and subscriptions; 0 or 443 resets to 443",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				if cmd.Flags().Changed("port") {
+					return fmt.Errorf("give the port either as an argument or with --port, not both")
+				}
+				pos, err := strconv.Atoi(args[0])
+				if err != nil {
+					return fmt.Errorf("port: %w", err)
+				}
+				port = pos
+			} else if !cmd.Flags().Changed("port") {
+				return fmt.Errorf("port is required: pass it as an argument or with --port; 0 or 443 resets to 443")
+			}
+			applied, err := nodeops.SetTLSPort(cmd.Context(), store, opts, port)
+			if err != nil {
+				return err
+			}
+			settings, loadErr := setup.Load(store, opts)
+			hostFlags := ""
+			if loadErr == nil {
+				if hop := settings.Hysteria2HopPorts; hop != "" && hop != config.Hysteria2HopPortsDefault {
+					hostFlags += " HOP=" + hop
+				}
+				if awg := settings.AmneziaWGPort(); awg != config.DefaultAmneziaWGPort {
+					hostFlags += fmt.Sprintf(" AWGPORT=%d", awg)
+				}
+			}
+			if applied == config.DefaultTLSPort {
+				fmt.Printf("External TLS port reset to %d; subscriptions rebuilt\n", applied)
+				fmt.Printf("Clean up host redirect if present: TLSPORT=443%s deployments/host.sh\n", hostFlags)
+				return nil
+			}
+			fmt.Printf("External TLS port set to %d; subscriptions rebuilt\n", applied)
+			fmt.Printf("Open and redirect it on the host: TLSPORT=%d%s deployments/host.sh\n", applied, hostFlags)
+			fmt.Println("TCP 443 stays open; refresh client subscriptions and Telegram links to use the new port.")
+			return nil
+		},
+	}
+	cmd.Flags().IntVar(&port, "port", 0, "TCP port, 1..65535 (0 or 443 = default 443)")
 	return cmd
 }
 

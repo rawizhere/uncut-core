@@ -6,6 +6,7 @@ REF=${REF:-main}
 RAW=https://raw.githubusercontent.com/rawizhere/uncut-core/$REF/deployments
 HOP=${HOP:-20000:30000}
 AWGPORT=${AWGPORT:-45820}
+TLSPORT=${TLSPORT:-443}
 LOGS=/opt/uncut/data/logs/nginx
 
 if [ "$(id -u)" != 0 ]; then
@@ -56,6 +57,13 @@ sysctl -w "net.ipv4.tcp_wmem=4096 262144 16777216" >/dev/null
 sysctl -w vm.min_free_kbytes=32768 >/dev/null
 printf 'net.core.rmem_max = 16777216\nnet.core.wmem_max = 16777216\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\nnet.ipv4.tcp_rmem = 4096 262144 16777216\nnet.ipv4.tcp_wmem = 4096 262144 16777216\nvm.min_free_kbytes = 32768\n' > /etc/sysctl.d/99-uncut-network.conf
 
+if [ "$TLSPORT" != 443 ]; then
+	if [ "$TLSPORT" = "$SSH_PORT" ] || [ "$TLSPORT" = 80 ]; then
+		echo "TLSPORT=$TLSPORT conflicts with SSH ($SSH_PORT) or HTTP (80)" >&2
+		exit 1
+	fi
+fi
+
 echo "==> firewall"
 ufw --force reset >/dev/null
 rm -f /etc/ufw/*.rules.[0-9]*
@@ -64,6 +72,9 @@ ufw default allow outgoing >/dev/null
 for rule in "$SSH_PORT/tcp" 80/tcp 443/tcp 443/udp "$AWGPORT/udp" "$HOP/udp"; do
 	ufw allow "$rule" >/dev/null
 done
+if [ "$TLSPORT" != 443 ]; then
+	ufw allow "$TLSPORT/tcp" >/dev/null
+fi
 ufw --force enable >/dev/null
 # On a host where this run just installed ufw, enable sometimes does not take; retry once and fail loudly rather than leave the node unprotected.
 if ! ufw status | grep -q "Status: active"; then
@@ -88,6 +99,33 @@ systemctl daemon-reload
 systemctl enable uncut-hop.service >/dev/null 2>&1
 systemctl restart uncut-hop.service
 
+if [ "$TLSPORT" != 443 ]; then
+	cat > /etc/systemd/system/uncut-tls-port.service <<EOF
+[Unit]
+Description=External TLS port redirect: TCP $TLSPORT onto 443
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'iptables -t nat -S PREROUTING | while read -r op chain rest; do case "\$op \$chain \$rest" in "-A PREROUTING "*"-p tcp"*"-j REDIRECT --to-ports 443"*) iptables -t nat -D "\$chain" \$rest ;; esac; done; iptables -t nat -A PREROUTING -p tcp --dport $TLSPORT -j REDIRECT --to-ports 443'
+
+[Install]
+WantedBy=multi-user.target
+EOF
+	systemctl daemon-reload
+	systemctl enable uncut-tls-port.service >/dev/null 2>&1
+	systemctl restart uncut-tls-port.service
+else
+	systemctl disable --now uncut-tls-port.service >/dev/null 2>&1 || true
+	rm -f /etc/systemd/system/uncut-tls-port.service
+	systemctl daemon-reload
+	iptables -t nat -S PREROUTING | while read -r op chain rest; do
+		case "$op $chain $rest" in
+			"-A PREROUTING "*"-p tcp"*"-j REDIRECT --to-ports 443"*) iptables -t nat -D "$chain" $rest ;;
+		esac
+	done
+fi
+
 echo "==> fail2ban"
 mkdir -p /etc/fail2ban/filter.d /etc/fail2ban/jail.d "$LOGS"
 curl -fsSL "$RAW/fail2ban/filter.d/uncut-honeypot.conf" -o /etc/fail2ban/filter.d/uncut-honeypot.conf
@@ -103,4 +141,8 @@ fi
 systemctl enable fail2ban >/dev/null 2>&1
 systemctl restart fail2ban
 
-echo "host layer applied: ufw allows $SSH_PORT/tcp 80/tcp 443/tcp 443/udp $AWGPORT/udp $HOP/udp"
+if [ "$TLSPORT" != 443 ]; then
+	echo "host layer applied: ufw allows $SSH_PORT/tcp 80/tcp 443/tcp $TLSPORT/tcp 443/udp $AWGPORT/udp $HOP/udp (TCP $TLSPORT -> 443)"
+else
+	echo "host layer applied: ufw allows $SSH_PORT/tcp 80/tcp 443/tcp 443/udp $AWGPORT/udp $HOP/udp"
+fi
