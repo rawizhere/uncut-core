@@ -69,7 +69,7 @@ var Ports = LoopbackPorts{
 	Reality: 8443, RealityProxyStrip: 18443,
 	HTTPSBackend: 8442, HTTPSFallback: 8440, H3Masq: 8441,
 	MTProtoBridge: 2398, MTProtoTLS: 2399, MTProtoProxyStrip: 12399,
-	DoH: 3053,
+	DoH: 3053, EgressProbe: 2400,
 }
 
 type LoopbackPorts struct {
@@ -83,6 +83,8 @@ type LoopbackPorts struct {
 	// MTProtoBridge is the plain mtproto-proxy only tproxy reaches; MTProtoTLS the sing-box FakeTLS inbound; MTProtoProxyStrip strips proxy_protocol.
 	MTProtoBridge, MTProtoTLS, MTProtoProxyStrip int
 	DoH                                          int
+	// EgressProbe is the socks inbound raw doctor reaches the upstream or WARP through, past every routing rule.
+	EgressProbe int
 }
 
 // ProtocolPort is the loopback TCP inbound of a protocol; false for hysteria2, which owns UDP 443.

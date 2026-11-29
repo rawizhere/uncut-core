@@ -61,6 +61,8 @@ Then run these steps in order:
     curl -fsSL https://raw.githubusercontent.com/rawizhere/uncut-core/main/deployments/install.sh \
       | sh -s -- --domain <domain> --email <email> --tag <tag> \
                  --image ghcr.io/rawizhere/uncut-core:latest
+    # Optional roles: --upstream '<hy2://link>' (repeat, preferred first) for a cascade
+    # entry, --egress warp for an exit through Cloudflare WARP; both are set after start.
 
     # 3. Verify, stopping at the first failure:
     docker ps --format '{{.Names}} {{.Status}}'   # uncut-node, healthy
@@ -70,7 +72,8 @@ Then run these steps in order:
 
 `raw doctor` (`--json` for a machine-readable list) checks the daemon, configs,
 DNS (an optional AAAA must match the host's global IPv6), ports, certificate,
-transports, the Telegram bridge, subscriptions, sysctls, and swap. Host-level
+transports, the Telegram bridge, the egress (WARP or upstream, fetched through the loopback
+socks inbound `egress-probe` on 127.0.0.1:2400), subscriptions, sysctls, and swap. Host-level
 `ufw` and `fail2ban` live outside the container, hence those last two checks.
 
     # 4. Add clients and report URLs to the operator:
@@ -109,7 +112,8 @@ transports, the Telegram bridge, subscriptions, sysctls, and swap. Host-level
   traffic out through it (wireguard endpoint `warp`, route `final`), so the node's own address
   never shows up as an exit; if WARP is down, that traffic does not leave at all. Sites in
   `ru-blocked-all` (forkop-lists, refreshed every 24h) exit direct from the node's own address;
-  BitTorrent stays on WARP. `raw set-egress --clear`
+  BitTorrent stays on WARP.
+- Cascade and egress are also in TUI `15. Cascade & Egress`. `raw set-egress --clear`
   returns to direct. Ignored while an upstream is set. Used on cascade exit nodes.
 - Client toggle: `raw disable <name>` and `raw enable <name>` (and TUI
   `Client Details`) turn a client off in `sing-box` and empty its subscription

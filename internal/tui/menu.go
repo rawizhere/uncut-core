@@ -68,6 +68,7 @@ func (m *Menu) Run(ctx context.Context) error {
 						huh.NewOption("12. Server Speedtest", "speedtest"),
 						huh.NewOption("13. Telegram Web Proxy", "tg"),
 						huh.NewOption("14. Maintenance", "maintenance"),
+						huh.NewOption("15. Cascade & Egress", "egress"),
 						huh.NewOption("0. Exit", "exit"),
 					).
 					Value(&action),
@@ -107,6 +108,8 @@ func (m *Menu) Run(ctx context.Context) error {
 			m.showTGSecret()
 		case "maintenance":
 			m.showMaintenanceMenu(ctx)
+		case "egress":
+			m.manageEgress(ctx)
 		case "exit":
 			return nil
 		}
@@ -1027,4 +1030,59 @@ func (m *Menu) toggleWebProxy(ctx context.Context) {
 	} else {
 		fmt.Println("\nTelegram Web Proxy disabled.")
 	}
+}
+
+// manageEgress sets how client traffic leaves: direct, through other nodes (cascade entry) or through Cloudflare WARP.
+func (m *Menu) manageEgress(ctx context.Context) {
+	s := m.current()
+	state := "direct"
+	switch {
+	case s.Upstream != "":
+		state = fmt.Sprintf("cascade through %d upstream link(s)", len(strings.Split(s.Upstream, "\n")))
+	case s.Egress != "":
+		state = "Cloudflare WARP, sites blocked in Russia direct"
+	}
+	var action string
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title("Client traffic now leaves: "+state).
+				Options(
+					huh.NewOption("1. Cascade: set upstream hy2:// links", "upstream"),
+					huh.NewOption("2. Cascade: clear upstream", "upstream_clear"),
+					huh.NewOption("3. Egress: exit through Cloudflare WARP", "warp"),
+					huh.NewOption("4. Egress: clear WARP", "warp_clear"),
+					huh.NewOption("0. Back", "back"),
+				).
+				Value(&action),
+		),
+	)
+	if err := form.Run(); err != nil || action == "back" || action == "" {
+		return
+	}
+	var err error
+	switch action {
+	case "upstream":
+		links := s.Upstream
+		if err := huh.NewForm(huh.NewGroup(huh.NewText().
+			Title("hy2:// links of the exit nodes, one per line, preferred first").
+			Value(&links))).Run(); err != nil {
+			return
+		}
+		err = nodeops.SetUpstream(ctx, m.store, m.opts, strings.Fields(links))
+	case "upstream_clear":
+		err = nodeops.SetUpstream(ctx, m.store, m.opts, nil)
+	case "warp":
+		if s.Upstream != "" {
+			fmt.Println("\nNote: WARP egress is ignored while an upstream is set.")
+		}
+		err = nodeops.SetEgress(ctx, m.store, false)
+	case "warp_clear":
+		err = nodeops.SetEgress(ctx, m.store, true)
+	}
+	if err != nil {
+		fmt.Printf("Error: %v\n", err)
+		return
+	}
+	fmt.Println("\nSaved and reloaded; check with: raw doctor")
 }

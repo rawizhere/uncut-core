@@ -70,6 +70,13 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 	if exit == "warp" {
 		out["route"] = warpRoute()
 		withRuleSets(out, settings)
+	}
+	if exit != "direct" {
+		out["inbounds"] = append(inbounds, map[string]any{
+			"type": "socks", "tag": "egress-probe", "listen": "127.0.0.1", "listen_port": config.Ports.EgressProbe,
+		})
+		route := out["route"].(map[string]any)
+		route["rules"] = append([]map[string]any{{"inbound": "egress-probe", "outbound": exit}}, route["rules"].([]map[string]any)...)
 	} else if settings.Upstream == "" && awg {
 		out["route"] = map[string]any{"rules": []map[string]string{{"inbound": "amneziawg-in", "outbound": exit}}}
 	}
