@@ -61,14 +61,7 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 			return nil, err
 		}
 		endpoints = append(endpoints, warp)
-		inbounds = append(inbounds, map[string]any{
-			"type": "socks", "tag": "warp-probe", "listen": "127.0.0.1", "listen_port": config.Ports.WARPProbe,
-		})
-		out["inbounds"] = inbounds
 		exit = "warp"
-		if settings.EgressDown {
-			exit = "direct"
-		}
 	}
 	awg := slices.Contains(protos, string(config.ProtoAmneziaWG))
 	if awg {
@@ -79,18 +72,12 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 	}
 	if settings.Upstream == "" {
 		route := map[string]any{}
-		var rules []map[string]string
-		if settings.Egress != "" {
-			// The probe always dials WARP, so the daemon sees it recover while client traffic exits direct.
-			rules = append(rules, map[string]string{"inbound": "warp-probe", "outbound": "warp"})
-			// final, not only the AWG rule: every inbound follows the egress the daemon picked.
-			route["final"] = exit
-		}
 		if awg {
-			rules = append(rules, map[string]string{"inbound": "amneziawg-in", "outbound": exit})
+			route["rules"] = []map[string]string{{"inbound": "amneziawg-in", "outbound": exit}}
 		}
-		if len(rules) > 0 {
-			route["rules"] = rules
+		if exit == "warp" {
+			// final, not only the AWG rule: no inbound may fall back to direct and show the node's own address.
+			route["final"] = exit
 		}
 		if len(route) > 0 {
 			out["route"] = route

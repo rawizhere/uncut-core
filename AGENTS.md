@@ -107,9 +107,7 @@ transports, the Telegram bridge, subscriptions, sysctls, and swap. Host-level
   then retried first, so traffic returns to the preferred link once it recovers.
 - Egress: `raw set-egress warp` registers a free Cloudflare WARP device and sends all client
   traffic out through it (wireguard endpoint `warp`, route `final`), so the node's own address
-  does not show up as an exit. The daemon checks WARP every 30s through the loopback socks
-  inbound `warp-probe` (127.0.0.1:2400); after 3 failed checks traffic exits direct, and it
-  returns to WARP after 2 good ones (setting `egress_down`, log `WARP is down`). `raw set-egress --clear`
+  never shows up as an exit; if WARP is down, traffic does not leave at all. `raw set-egress --clear`
   returns to direct. Ignored while an upstream is set. Used on cascade exit nodes.
 - Client toggle: `raw disable <name>` and `raw enable <name>` (and TUI
   `Client Details`) turn a client off in `sing-box` and empty its subscription
