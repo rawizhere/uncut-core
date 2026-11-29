@@ -54,14 +54,60 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 			"enabled": true, "path": filepath.Join(cmp.Or(settings.InstallDir, "/opt/sing-box"), "cache.db"),
 		}}
 	}
-	if slices.Contains(protos, string(config.ProtoAmneziaWG)) {
-		out["endpoints"] = []map[string]any{amneziaWGEndpoint(settings, clients)}
-		if settings.Upstream == "" {
-			out["route"] = map[string]any{"rules": []map[string]string{{"inbound": "amneziawg-in", "outbound": exit}}}
+	var endpoints []map[string]any
+	if settings.Upstream == "" && settings.Egress != "" {
+		warp, err := warpEndpoint(settings.Egress)
+		if err != nil {
+			return nil, err
+		}
+		endpoints = append(endpoints, warp)
+		exit = "warp"
+	}
+	awg := slices.Contains(protos, string(config.ProtoAmneziaWG))
+	if awg {
+		endpoints = append(endpoints, amneziaWGEndpoint(settings, clients))
+	}
+	if len(endpoints) > 0 {
+		out["endpoints"] = endpoints
+	}
+	if settings.Upstream == "" {
+		route := map[string]any{}
+		if awg {
+			route["rules"] = []map[string]string{{"inbound": "amneziawg-in", "outbound": exit}}
+		}
+		if exit == "warp" {
+			// final, not only the AWG rule: no inbound may fall back to direct and show the node's own address.
+			route["final"] = exit
+		}
+		if len(route) > 0 {
+			out["route"] = route
 		}
 	}
 
 	return json.MarshalIndent(out, "", "  ")
+}
+
+// warpEndpoint renders the stored WARP account as the wireguard endpoint client traffic exits through.
+func warpEndpoint(setting string) (map[string]any, error) {
+	var a config.WARPAccount
+	if err := json.Unmarshal([]byte(setting), &a); err != nil {
+		return nil, fmt.Errorf("parse egress: %w", err)
+	}
+	return map[string]any{
+		"type":        "wireguard",
+		"tag":         "warp",
+		"mtu":         1280,
+		"address":     a.Address,
+		"private_key": a.PrivateKey,
+		"peers": []map[string]any{{
+			// engage.cloudflareclient.com; an IP spares sing-box a domain resolver for the endpoint.
+			"address":                       "162.159.192.1",
+			"port":                          2408,
+			"public_key":                    a.PeerPublicKey,
+			"allowed_ips":                   []string{"0.0.0.0/0", "::/0"},
+			"persistent_keepalive_interval": 25,
+		}},
+	}, nil
 }
 
 // realityHandshake routes the reality fallback: a foreign SNI borrows the real site; the node's own SNI must not re-enter the 443 split and lands on the non-proxy_protocol https fallback listener, which serves the same stock 404.

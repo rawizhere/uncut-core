@@ -105,6 +105,10 @@ transports, the Telegram bridge, subscriptions, sysctls, and swap. Host-level
   Links sit in a sing-box `fallback` group in the given order; a domain link becomes
   two members, IPv6 first, then IPv4. A member that fails to dial is skipped for 1m,
   then retried first, so traffic returns to the preferred link once it recovers.
+- Egress: `raw set-egress warp` registers a free Cloudflare WARP device and sends all client
+  traffic out through it (wireguard endpoint `warp`, route `final`), so the node's own address
+  never shows up as an exit; if WARP is down, traffic does not leave at all. `raw set-egress --clear`
+  returns to direct. Ignored while an upstream is set. Used on cascade exit nodes.
 - Client toggle: `raw disable <name>` and `raw enable <name>` (and TUI
   `Client Details`) turn a client off in `sing-box` and empty its subscription
   while preserving its UUID, AWG keys, and subscription URL.
