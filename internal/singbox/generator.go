@@ -46,10 +46,16 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 		// First outbound is sing-box's default route, so every inbound leaves through the upstream.
 		out["outbounds"] = []map[string]any{up, {"type": "direct", "tag": "direct"}}
 		exit = up["tag"].(string)
+		out["route"] = ruBypassRoute(exit)
+		out["experimental"] = map[string]any{"cache_file": map[string]any{
+			"enabled": true, "path": filepath.Join(cmp.Or(settings.InstallDir, "/opt/sing-box"), "cache.db"),
+		}}
 	}
 	if slices.Contains(protos, string(config.ProtoAmneziaWG)) {
 		out["endpoints"] = []map[string]any{amneziaWGEndpoint(settings, clients)}
-		out["route"] = map[string]any{"rules": []map[string]string{{"inbound": "amneziawg-in", "outbound": exit}}}
+		if settings.Upstream == "" {
+			out["route"] = map[string]any{"rules": []map[string]string{{"inbound": "amneziawg-in", "outbound": exit}}}
+		}
 	}
 
 	return json.MarshalIndent(out, "", "  ")
@@ -318,4 +324,28 @@ func UpstreamOutbound(link string) (map[string]any, error) {
 		out["obfs"] = map[string]any{"type": "salamander", "password": q.Get("obfs-password")}
 	}
 	return out, nil
+}
+
+// ruBypassRoute keeps a cascade entry node's Russian traffic local: blocked-in-RU goes to the upstream,
+// RU-only services, RU zones and RU subnets leave direct, everything else goes to the upstream.
+func ruBypassRoute(upstream string) map[string]any {
+	remote := func(tag, url string) map[string]any {
+		return map[string]any{"type": "remote", "tag": tag, "format": "binary", "url": url,
+			"download_detour": "direct", "update_interval": "24h"}
+	}
+	return map[string]any{
+		"rule_set": []map[string]any{
+			remote("ru-blocked", "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-blocked-all.srs"),
+			remote("ru-only", "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-only.srs"),
+			remote("geoip-ru", "https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/sing-box/rule-set-geoip/geoip-ru.srs"),
+		},
+		"rules": []map[string]any{
+			{"action": "sniff"},
+			{"rule_set": "ru-blocked", "outbound": upstream},
+			{"rule_set": []string{"ru-only", "geoip-ru"}, "outbound": "direct"},
+			{"domain_suffix": []string{"ru", "xn--p1ai", "su"}, "outbound": "direct"},
+		},
+		// Explicit: the AWG endpoint also counts as an outbound, so the default route is not guaranteed.
+		"final": upstream,
+	}
 }
