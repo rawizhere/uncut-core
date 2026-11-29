@@ -340,7 +340,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 	return nil, nil
 }
 
-// UpstreamOutbound turns an hy2:// link (as raw list prints it) into the cascade's hysteria2 outbound.
+// UpstreamOutbound turns an hy2:// or vless:// link from a node's subscription into a cascade outbound.
 func UpstreamOutbound(link string) (map[string]any, error) {
 	u, err := url.Parse(strings.TrimSpace(link))
 	if err != nil {
@@ -471,10 +471,23 @@ func upstreamOutbounds(setting string) ([]map[string]any, error) {
 	return out, nil
 }
 
-// remoteRuleSet is a list sing-box fetches itself, direct, and refreshes daily.
+// RuleSetDir holds the copies of the rule sets baked into the image; the Dockerfile downloads them there.
+const RuleSetDir = "/usr/share/uncut/rules"
+
+// remoteRuleSet is a list sing-box fetches itself, direct, and refreshes daily. Without a cached copy a failed
+// first download is fatal to sing-box, so the image's copy serves until the download works.
 func remoteRuleSet(tag, url string) map[string]any {
-	return map[string]any{"type": "remote", "tag": tag, "format": "binary", "url": url,
-		"download_detour": "direct", "update_interval": "24h"}
+	rs := map[string]any{"type": "remote", "tag": tag, "format": "binary", "url": url,
+		"http_client": map[string]any{"detour": "direct"}, "update_interval": "24h"}
+	if p := filepath.Join(RuleSetDir, tag+".srs"); fileExists(p) {
+		rs["initial_path"] = p
+	}
+	return rs
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 const ruBlockedURL = "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-blocked-all.srs"

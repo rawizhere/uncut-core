@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -28,7 +27,6 @@ import (
 	"github.com/rawizhere/uncut-core/internal/tproxy"
 	"github.com/rawizhere/uncut-core/internal/transport"
 	"github.com/rawizhere/uncut-core/internal/updater"
-	"golang.org/x/crypto/curve25519"
 )
 
 type Options struct {
@@ -378,18 +376,9 @@ func ensureRealityKeys(store *db.Store) (bool, error) {
 		return false, nil
 	}
 
-	privKey := make([]byte, 32)
-	if _, err := rand.Read(privKey); err != nil {
-		return false, fmt.Errorf("generate reality private key: %w", err)
-	}
-
-	privKey[0] &= 248
-	privKey[31] &= 127
-	privKey[31] |= 64
-
-	pubKey, err := curve25519.X25519(privKey, curve25519.Basepoint)
+	privKey, pubKey, err := core.X25519KeyPair()
 	if err != nil {
-		return false, fmt.Errorf("calculate reality public key: %w", err)
+		return false, fmt.Errorf("generate reality key pair: %w", err)
 	}
 
 	privStr := base64.RawURLEncoding.EncodeToString(privKey)

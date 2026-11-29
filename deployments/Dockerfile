@@ -101,6 +101,13 @@ RUN mkdir -p /etc/mtproxy \
     && curl -fsSL https://core.telegram.org/getProxySecret -o /etc/mtproxy/proxy-secret \
     && curl -fsSL https://core.telegram.org/getProxyConfig -o /etc/mtproxy/proxy-multi.conf
 
+# Rule sets sing-box downloads itself: without a cached copy a failed first download kills sing-box,
+# so these copies (singbox.RuleSetDir, named <tag>.srs; URLs as in internal/singbox/generator.go) serve until it works.
+RUN mkdir -p /usr/share/uncut/rules && cd /usr/share/uncut/rules \
+    && curl -fsSL https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-blocked-all.srs -o ru-blocked.srs \
+    && curl -fsSL https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-only.srs -o ru-only.srs \
+    && curl -fsSL https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/sing-box/rule-set-geoip/geoip-ru.srs -o geoip-ru.srs
+
 # Install CoreDNS for the private DoH endpoint (loopback only; nginx in
 # front). Pinned on purpose, same discipline as the sing-box pin.
 ARG COREDNS_VERSION=1.14.7

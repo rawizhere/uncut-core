@@ -31,10 +31,11 @@ gofmt -l ./cmd ./internal
 go mod tidy -diff
 go build ./... && go vet ./...
 golangci-lint run ./...
+go test ./...
 sh -n deployments/*.sh
 ```
 
-This repository intentionally has no unit tests.
+The only unit test, `internal/singbox/upstream_test.go`, checks that issued links parse back as cascade upstreams.
 
 ## Deploying a node on a server
 
@@ -105,7 +106,8 @@ socks inbound `egress-probe` on 127.0.0.1:2400), subscriptions, sysctls, and swa
   still dial Telegram direct. With an upstream set, RU traffic stays local:
   `ru-blocked-all` (forkop-lists) goes upstream, `ru-only`, `.ru`/`.рф`/`.su` and
   `geoip-ru` (runetfreedom) go direct, the rest goes upstream. sing-box downloads
-  these rule sets itself and refreshes them every 24h (cached in `cache.db`).
+  these rule sets itself and refreshes them every 24h (cached in `cache.db`); the image bakes
+  copies into `/usr/share/uncut/rules`, which serve when no cached copy exists and the download fails.
   Links sit in a sing-box `fallback` group in the given order; a domain hy2 link becomes
   two members, IPv6 first, then IPv4. A member that fails to dial is skipped for 1m,
   then retried first, so traffic returns to the preferred link once it recovers.

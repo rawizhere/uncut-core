@@ -11,18 +11,27 @@ import (
 	"golang.org/x/crypto/curve25519"
 )
 
-// randomWGKeyPair returns a clamped curve25519 private key and its public key, both std base64 like wireguard tooling.
-func randomWGKeyPair() (string, string, error) {
-	priv := make([]byte, 32)
+// X25519KeyPair returns a clamped curve25519 private key and its public key: WireGuard and Reality keys.
+func X25519KeyPair() (priv, pub []byte, err error) {
+	priv = make([]byte, 32)
 	if _, err := rand.Read(priv); err != nil {
-		return "", "", fmt.Errorf("read random key material: %w", err)
+		return nil, nil, fmt.Errorf("read random key material: %w", err)
 	}
 	priv[0] &= 248
 	priv[31] &= 127
 	priv[31] |= 64
-	pub, err := curve25519.X25519(priv, curve25519.Basepoint)
+	pub, err = curve25519.X25519(priv, curve25519.Basepoint)
 	if err != nil {
-		return "", "", fmt.Errorf("derive public key: %w", err)
+		return nil, nil, fmt.Errorf("derive public key: %w", err)
+	}
+	return priv, pub, nil
+}
+
+// randomWGKeyPair is X25519KeyPair in std base64, like wireguard tooling.
+func randomWGKeyPair() (string, string, error) {
+	priv, pub, err := X25519KeyPair()
+	if err != nil {
+		return "", "", err
 	}
 	return base64.StdEncoding.EncodeToString(priv), base64.StdEncoding.EncodeToString(pub), nil
 }
@@ -63,21 +72,17 @@ func BackfillClientAWG(store *db.Store) error {
 	if err != nil {
 		return fmt.Errorf("fetch clients: %w", err)
 	}
-	used := make(map[string]bool, len(clients))
-	for _, c := range clients {
-		if c.AWG != nil && c.AWG.IP != "" {
-			used[c.AWG.IP] = true
-		}
-	}
+	used := usedAWGAddresses(clients)
 	for i := range clients {
 		c := &clients[i]
-		if c.AWG != nil && c.AWG.PrivKey != "" && c.AWG.PubKey != "" && c.AWG.PSK != "" && c.AWG.IP != "" {
+		if c.AWG != nil && c.AWG.PubKey != "" && c.AWG.PSK != "" && c.AWG.IP != "" {
 			continue
 		}
 		if c.AWG == nil {
 			c.AWG = &config.ClientAWG{}
 		}
-		if c.AWG.PrivKey == "" || c.AWG.PubKey == "" {
+		// A peer with only a public key was seeded from outside: its private key lives with the client, keep it.
+		if c.AWG.PubKey == "" {
 			priv, pub, err := randomWGKeyPair()
 			if err != nil {
 				return err
