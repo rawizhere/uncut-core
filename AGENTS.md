@@ -101,6 +101,8 @@ transports, the Telegram bridge, subscriptions, sysctls, and swap. Host-level
   `ru-blocked-all` (forkop-lists) goes upstream, `ru-only`, `.ru`/`.рф`/`.su` and
   `geoip-ru` (runetfreedom) go direct, the rest goes upstream. sing-box downloads
   these rule sets itself and refreshes them every 24h (cached in `cache.db`).
+  A domain upstream is dialed over IPv4 and IPv6 as two outbounds under a `urltest`
+  group, so the cascade survives either family being cut.
 - Client toggle: `raw disable <name>` and `raw enable <name>` (and TUI
   `Client Details`) turn a client off in `sing-box` and empty its subscription
   while preserving its UUID, AWG keys, and subscription URL.
