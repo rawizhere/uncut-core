@@ -61,7 +61,7 @@ Then run these steps in order:
     curl -fsSL https://raw.githubusercontent.com/rawizhere/uncut-core/main/deployments/install.sh \
       | sh -s -- --domain <domain> --email <email> --tag <tag> \
                  --image ghcr.io/rawizhere/uncut-core:latest
-    # Optional roles: --upstream '<hy2://link>' (repeat, preferred first) for a cascade
+    # Optional roles: --upstream '<hy2://or vless://link>' (repeat, preferred first) for a cascade
     # entry, --egress warp for an exit through Cloudflare WARP; both are set after start.
 
     # 3. Verify, stopping at the first failure:
@@ -97,7 +97,7 @@ socks inbound `egress-probe` on 127.0.0.1:2400), subscriptions, sysctls, and swa
 - Telegram Web Proxy: `raw set-webproxy --off` / `--on` (and TUI `Maintenance`)
   stops or starts `tproxy-server` + `mtproto-proxy` and removes or restores the
   `/?bridge=` nginx route while keeping `webproxy_secret` intact.
-- Cascade: `raw set-upstream '<hy2://link>' ['<hy2://link>'...]` on an entry node sends
+- Cascade: `raw set-upstream '<link>' ['<link>'...]` on an entry node sends
   all client traffic (sing-box inbounds incl. AWG and MTProto FakeTLS) through other
   nodes' links (add a client there, take its `hy2://` or `vless://` from its subscription file, see Live node paths;
   `vless://` takes Reality or TLS over tcp, xhttp, ws, httpupgrade, grpc, so list TCP links after hy2 as a QUIC-block fallback);
