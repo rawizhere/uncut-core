@@ -213,6 +213,8 @@ type Settings struct {
 	WebProxySecret string `json:"webproxy_secret,omitempty"`
 	// WebProxyDisabled turns off tproxy-server, mtproto-proxy, and the nginx /?bridge= route while preserving WebProxySecret.
 	WebProxyDisabled bool `json:"webproxy_disabled,omitempty"`
+	// Upstream is an hy2:// link to another node; set, client traffic leaves through it instead of direct (cascade).
+	Upstream string `json:"upstream,omitempty"`
 	// Fingerprint is the uTLS fingerprint clients put in their ClientHello; a client-side parameter, the server never sees it.
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// MTProtoTLSDomain is the optional third-party domain for the FakeTLS branch. Empty means the branch is off.

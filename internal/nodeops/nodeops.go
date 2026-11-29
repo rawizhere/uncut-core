@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 	"github.com/rawizhere/uncut-core/internal/db"
 	"github.com/rawizhere/uncut-core/internal/links"
 	"github.com/rawizhere/uncut-core/internal/setup"
+	"github.com/rawizhere/uncut-core/internal/singbox"
 	"github.com/rawizhere/uncut-core/internal/transport"
 	"github.com/rawizhere/uncut-core/internal/updater"
 )
@@ -67,6 +69,8 @@ type Info struct {
 	Protocols    []string `json:"protocols"`
 	Clients      int      `json:"clients"`
 	CertExpires  string   `json:"cert_expires"`
+	// Upstream is the cascade exit host:port; empty means traffic leaves direct.
+	Upstream string `json:"upstream"`
 	// WebProxyEnabled reports whether tproxy-server and mtproto-proxy are active.
 	WebProxyEnabled bool `json:"webproxy_enabled"`
 	// BridgeURL is the masked Telegram web-proxy page; empty when disabled or without a secret.
@@ -418,6 +422,7 @@ func GetInfo(store *db.Store, opts setup.Options) (*Info, error) {
 		Protocols:           settings.Protocols,
 		Clients:             len(clients),
 		CertExpires:         certExpires,
+		Upstream:            upstreamHost(settings.Upstream),
 		WebProxyEnabled:     settings.WebProxyEnabled(),
 		BridgeURL:           bridgeURL,
 		WebProxyURL:         webproxyURL,
@@ -562,6 +567,20 @@ func SetWebProxyEnabled(ctx context.Context, store *db.Store, opts setup.Options
 	return nil
 }
 
+// SetUpstream routes all client traffic through another node's hy2:// link (cascade); an empty link goes back to direct.
+func SetUpstream(ctx context.Context, store *db.Store, opts setup.Options, link string) error {
+	link = strings.TrimSpace(link)
+	if link != "" {
+		if _, err := singbox.UpstreamOutbound(link); err != nil {
+			return err
+		}
+	}
+	if err := store.SetSetting("upstream", link); err != nil {
+		return fmt.Errorf("save upstream: %w", err)
+	}
+	return setup.Reload(ctx)
+}
+
 // SetHysteria2HopPorts stores the Hysteria2 UDP port-hopping range ("from:to"); an empty range resets to the default.
 // Subscriptions re-render immediately, while the host DNAT and ufw must be re-applied with HOP=<range>.
 func SetHysteria2HopPorts(ctx context.Context, store *db.Store, opts setup.Options, hopRange string) (string, error) {
@@ -655,4 +674,12 @@ func ImportBackup(ctx context.Context, store *db.Store, opts setup.Options, file
 		return fmt.Errorf("restore database: %w", err)
 	}
 	return setup.Reload(ctx)
+}
+
+// upstreamHost shows only host:port, so raw info never prints the upstream password.
+func upstreamHost(link string) string {
+	if u, err := url.Parse(link); err == nil && link != "" {
+		return u.Host
+	}
+	return ""
 }
