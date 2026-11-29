@@ -21,7 +21,7 @@ func TestUpstreamParsesIssuedLinks(t *testing.T) {
 		check       func(map[string]any) bool
 	}{
 		{core.GenerateHysteria2Link(c, s), "hysteria2", "pw", func(o map[string]any) bool {
-			return o["server_ports"].([]string)[0] == "36000:46000" && o["obfs"].(map[string]any)["password"] == "ob"
+			return o["server_ports"].([]string)[0] == "36000:46000" && o["tls"].(map[string]any)["server_name"] == "exit.example.com" && o["obfs"].(map[string]any)["password"] == "ob"
 		}},
 		{core.GenerateXHTTPStealthLink(c, s), "vless", "u-1", func(o map[string]any) bool {
 			return o["transport"].(map[string]any)["path"] == s.Transport.XHTTPPath()
