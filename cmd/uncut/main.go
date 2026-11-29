@@ -789,24 +789,19 @@ func setWebProxyCmd() *cobra.Command {
 func setUpstreamCmd() *cobra.Command {
 	var clearUpstream bool
 	cmd := &cobra.Command{
-		Use:   "set-upstream [hy2-link]",
-		Short: "Cascade: send all client traffic through another node's hy2:// link; --clear goes back to direct",
-		Args:  cobra.MaximumNArgs(1),
+		Use:   "set-upstream <hy2-link>...",
+		Short: "Cascade: send all client traffic through other nodes' hy2:// links, first preferred; --clear goes back to direct",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if clearUpstream == (len(args) == 1) {
-				return fmt.Errorf("pass an hy2:// link or --clear")
+			if clearUpstream == (len(args) > 0) {
+				return fmt.Errorf("pass hy2:// links in priority order or --clear")
 			}
-			link := ""
-			if len(args) == 1 {
-				link = args[0]
-			}
-			if err := nodeops.SetUpstream(cmd.Context(), store, opts, link); err != nil {
+			if err := nodeops.SetUpstream(cmd.Context(), store, opts, args); err != nil {
 				return err
 			}
-			if link == "" {
+			if len(args) == 0 {
 				fmt.Println("Upstream cleared: client traffic leaves direct")
 			} else {
-				fmt.Println("Upstream set: client traffic leaves through the upstream node")
+				fmt.Printf("Upstream set: client traffic leaves through %d upstream node(s), first available wins\n", len(args))
 			}
 			return nil
 		},

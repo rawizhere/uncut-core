@@ -69,7 +69,7 @@ type Info struct {
 	Protocols    []string `json:"protocols"`
 	Clients      int      `json:"clients"`
 	CertExpires  string   `json:"cert_expires"`
-	// Upstream is the cascade exit host:port; empty means traffic leaves direct.
+	// Upstream lists the cascade exits' host:port in priority order; empty means traffic leaves direct.
 	Upstream string `json:"upstream"`
 	// WebProxyEnabled reports whether tproxy-server and mtproto-proxy are active.
 	WebProxyEnabled bool `json:"webproxy_enabled"`
@@ -567,15 +567,15 @@ func SetWebProxyEnabled(ctx context.Context, store *db.Store, opts setup.Options
 	return nil
 }
 
-// SetUpstream routes all client traffic through another node's hy2:// link (cascade); an empty link goes back to direct.
-func SetUpstream(ctx context.Context, store *db.Store, opts setup.Options, link string) error {
-	link = strings.TrimSpace(link)
-	if link != "" {
+// SetUpstream routes all client traffic through other nodes' hy2:// links (cascade), first link preferred;
+// no links goes back to direct.
+func SetUpstream(ctx context.Context, store *db.Store, opts setup.Options, links []string) error {
+	for _, link := range links {
 		if _, err := singbox.UpstreamOutbound(link); err != nil {
 			return err
 		}
 	}
-	if err := store.SetSetting("upstream", link); err != nil {
+	if err := store.SetSetting("upstream", strings.Join(links, "\n")); err != nil {
 		return fmt.Errorf("save upstream: %w", err)
 	}
 	return setup.Reload(ctx)
@@ -676,10 +676,13 @@ func ImportBackup(ctx context.Context, store *db.Store, opts setup.Options, file
 	return setup.Reload(ctx)
 }
 
-// upstreamHost shows only host:port, so raw info never prints the upstream password.
-func upstreamHost(link string) string {
-	if u, err := url.Parse(link); err == nil && link != "" {
-		return u.Host
+// upstreamHost shows only host:port of each upstream, so raw info never prints the upstream passwords.
+func upstreamHost(setting string) string {
+	var hosts []string
+	for _, link := range singbox.UpstreamLinks(setting) {
+		if u, err := url.Parse(link); err == nil {
+			hosts = append(hosts, u.Host)
+		}
 	}
-	return ""
+	return strings.Join(hosts, ", ")
 }
