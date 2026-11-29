@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -44,7 +46,8 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 			return nil, err
 		}
 		// First outbound is sing-box's default route, so every inbound leaves through the upstream.
-		out["outbounds"] = []map[string]any{up, {"type": "direct", "tag": "direct"}}
+		out["outbounds"] = append(upstreamOutbounds(up), map[string]any{"type": "direct", "tag": "direct"})
+		out["dns"] = map[string]any{"servers": []map[string]any{{"type": "local", "tag": "local"}}}
 		exit = up["tag"].(string)
 		out["route"] = ruBypassRoute(exit)
 		out["experimental"] = map[string]any{"cache_file": map[string]any{
@@ -324,6 +327,24 @@ func UpstreamOutbound(link string) (map[string]any, error) {
 		out["obfs"] = map[string]any{"type": "salamander", "password": q.Get("obfs-password")}
 	}
 	return out, nil
+}
+
+// upstreamOutbounds dials a domain upstream over IPv4 and IPv6 separately: QUIC sticks to one address,
+// so a urltest group keeps the cascade up when either family is cut.
+func upstreamOutbounds(up map[string]any) []map[string]any {
+	if net.ParseIP(up["server"].(string)) != nil {
+		return []map[string]any{up}
+	}
+	group := map[string]any{"type": "urltest", "tag": up["tag"], "interval": "1m"}
+	var members []map[string]any
+	for _, fam := range []string{"4", "6"} {
+		m := maps.Clone(up)
+		m["tag"] = up["tag"].(string) + "-v" + fam
+		m["domain_resolver"] = map[string]any{"server": "local", "strategy": "ipv" + fam + "_only"}
+		members = append(members, m)
+	}
+	group["outbounds"] = []string{members[0]["tag"].(string), members[1]["tag"].(string)}
+	return append([]map[string]any{group}, members...)
 }
 
 // ruBypassRoute keeps a cascade entry node's Russian traffic local: blocked-in-RU goes to the upstream,
