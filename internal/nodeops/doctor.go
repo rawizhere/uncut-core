@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -40,6 +42,7 @@ func Doctor(ctx context.Context, store *db.Store, opts setup.Options) []Check {
 	checks = append(checks, checkCertificate(settings, opts))
 	checks = append(checks, checkTransports(settings)...)
 	checks = append(checks, checkBridge(ctx, settings))
+	checks = append(checks, checkEgress(ctx, settings))
 	checks = append(checks, checkSubscriptions(store, opts))
 	checks = append(checks, checkKernelNetwork()...)
 	checks = append(checks, checkHysteriaBandwidth(settings))
@@ -358,4 +361,48 @@ func checkSwap() Check {
 		}
 	}
 	return Check{Name: "swap", Pass: true, Detail: fmt.Sprintf("%d active swap partition(s)/file(s)", len(lines)-1)}
+}
+
+// checkEgress fetches Cloudflare's trace through the egress-probe inbound: a WARP that stopped answering
+// handshakes, or a dead upstream, still leaves every port and transport check green.
+func checkEgress(ctx context.Context, settings config.Settings) Check {
+	via := "warp"
+	switch {
+	case settings.Upstream != "":
+		via = "upstream"
+	case settings.Egress == "":
+		return Check{Name: "egress", Pass: true, Detail: "direct"}
+	}
+	proxy := &url.URL{Scheme: "socks5", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.EgressProbe))}
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}
+	fix := "raw menu: Maintenance, Rebuild & Reload Configs; WARP can ignore handshakes after a sing-box restart until the next reload"
+	if via == "upstream" {
+		fix = "check the upstream nodes: raw doctor there, and the hy2 links in raw set-upstream"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.cloudflare.com/cdn-cgi/trace", nil)
+	if err != nil {
+		return Check{Name: "egress " + via, Detail: err.Error()}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return Check{Name: "egress " + via, Detail: err.Error(), Fix: fix}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	trace := map[string]string{}
+	for line := range strings.Lines(string(body)) {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			trace[k] = v
+		}
+	}
+	detail := fmt.Sprintf("exits as %s (colo %s, warp=%s)", trace["ip"], trace["colo"], trace["warp"])
+	switch {
+	case trace["ip"] == "":
+		return Check{Name: "egress " + via, Detail: fmt.Sprintf("HTTP %d without a trace", resp.StatusCode), Fix: fix}
+	case via == "warp" && trace["warp"] != "on":
+		return Check{Name: "egress " + via, Detail: detail, Fix: fix}
+	case trace["ip"] == settings.IP:
+		return Check{Name: "egress " + via, Detail: detail + ", the node's own address", Fix: fix}
+	}
+	return Check{Name: "egress " + via, Pass: true, Detail: detail}
 }

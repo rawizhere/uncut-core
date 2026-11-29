@@ -1,5 +1,5 @@
 #!/bin/sh
-# Uncut Core node bootstrap: one command deploys the whole node. curl -fsSL https://raw.githubusercontent.com/rawizhere/uncut-core/main/deployments/install.sh \ | sh -s -- --domain node-eu-1.example.com --email admin@example.com Flags: --domain FQDN        required: the node's public domain (DNS A record must point here) --email ADDR         required: ACME account email --tag TAG            optional: label tail on client links (default: de) --tz ZONE            optional: timezone (default: Europe/Moscow) --ref GITREF         optional: branch/tag to fetch (default: main) --image IMAGE        optional: pull a prebuilt image instead of building --dir DIR            optional: install root (default: /opt/uncut)
+# Uncut Core node bootstrap: one command deploys the whole node. curl -fsSL https://raw.githubusercontent.com/rawizhere/uncut-core/main/deployments/install.sh \ | sh -s -- --domain node-eu-1.example.com --email admin@example.com Flags: --domain FQDN        required: the node's public domain (DNS A record must point here) --email ADDR         required: ACME account email --tag TAG            optional: label tail on client links (default: de) --tz ZONE            optional: timezone (default: Europe/Moscow) --ref GITREF         optional: branch/tag to fetch (default: main) --image IMAGE        optional: pull a prebuilt image instead of building --dir DIR            optional: install root (default: /opt/uncut) --upstream LINK      optional, repeatable: cascade entry, send client traffic through these hy2:// links, preferred first --egress warp        optional: exit client traffic through Cloudflare WARP
 
 set -eu
 
@@ -11,9 +11,11 @@ EMAIL=
 TAG=de
 TZ=Europe/Moscow
 BANDWIDTH=500
+UPSTREAMS=
+EGRESS=
 
 usage() {
-	echo "usage: install.sh --domain FQDN --email ADDR [--bandwidth MBPS] [--tag TAG] [--tz ZONE] [--ref REF] [--image IMAGE] [--dir DIR]" >&2
+	echo "usage: install.sh --domain FQDN --email ADDR [--bandwidth MBPS] [--tag TAG] [--tz ZONE] [--ref REF] [--image IMAGE] [--dir DIR] [--upstream LINK]... [--egress warp]" >&2
 	exit 2
 }
 
@@ -27,6 +29,9 @@ while [ $# -gt 0 ]; do
 	--ref) REF=$2; shift 2 ;;
 	--image) IMAGE=$2; shift 2 ;;
 	--dir) DIR=$2; shift 2 ;;
+	--upstream) UPSTREAMS="$UPSTREAMS
+$2"; shift 2 ;;
+	--egress) EGRESS=$2; shift 2 ;;
 	--help) usage ;;
 	*) usage ;;
 	esac
@@ -34,6 +39,7 @@ done
 
 [ -n "$DOMAIN" ] || usage
 [ -n "$EMAIL" ] || usage
+case "$EGRESS" in "" | warp) ;; *) usage ;; esac
 
 if [ "$(id -u)" != 0 ]; then
 	echo "run as root (or pipe to: sudo sh)" >&2
@@ -124,6 +130,19 @@ if [ $i -ge 120 ]; then
 fi
 
 echo "node is up."
+
+# Roles live in the store, not .env: set them once the daemon answers, as an operator would.
+if [ -n "$UPSTREAMS" ]; then
+	echo "==> cascade entry: setting upstream"
+	(IFS='
+'
+		set -f
+		docker exec uncut-node raw set-upstream $UPSTREAMS)
+fi
+if [ -n "$EGRESS" ]; then
+	echo "==> egress: $EGRESS"
+	docker exec uncut-node raw set-egress "$EGRESS"
+fi
 
 echo "next steps:"
 echo "  docker exec uncut-node raw info                 # revision, cert expiry, proxy links"
