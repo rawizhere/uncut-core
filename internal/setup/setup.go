@@ -163,6 +163,7 @@ func Load(store *db.Store, opts Options) (config.Settings, error) {
 		WebProxyDisabled:   get(store, "webproxy_disabled") == "1",
 		Upstream:           get(store, "upstream"),
 		Egress:             get(store, "egress"),
+		EgressDown:         get(store, "egress_down") == "1",
 		MTProtoTLSDomain:   get(store, "mtproto_tls_domain"),
 		AmneziaWGPrivKey:   get(store, "awg_private_key"),
 		AmneziaWGPubKey:    get(store, "awg_public_key"),
