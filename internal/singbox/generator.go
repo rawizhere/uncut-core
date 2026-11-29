@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,11 +35,21 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 	out := map[string]any{
 		"log":       map[string]any{"level": "info", "timestamp": true},
 		"inbounds":  inbounds,
-		"outbounds": []map[string]string{{"type": "direct", "tag": "direct"}},
+		"outbounds": []map[string]any{{"type": "direct", "tag": "direct"}},
+	}
+	exit := "direct"
+	if settings.Upstream != "" {
+		up, err := UpstreamOutbound(settings.Upstream)
+		if err != nil {
+			return nil, err
+		}
+		// First outbound is sing-box's default route, so every inbound leaves through the upstream.
+		out["outbounds"] = []map[string]any{up, {"type": "direct", "tag": "direct"}}
+		exit = up["tag"].(string)
 	}
 	if slices.Contains(protos, string(config.ProtoAmneziaWG)) {
 		out["endpoints"] = []map[string]any{amneziaWGEndpoint(settings, clients)}
-		out["route"] = map[string]any{"rules": []map[string]string{{"inbound": "amneziawg-in", "outbound": "direct"}}}
+		out["route"] = map[string]any{"rules": []map[string]string{{"inbound": "amneziawg-in", "outbound": exit}}}
 	}
 
 	return json.MarshalIndent(out, "", "  ")
@@ -275,4 +286,36 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 	}
 
 	return nil, nil
+}
+
+// UpstreamOutbound turns an hy2:// link (as raw list prints it) into the cascade's hysteria2 outbound.
+func UpstreamOutbound(link string) (map[string]any, error) {
+	u, err := url.Parse(strings.TrimSpace(link))
+	if err != nil {
+		return nil, fmt.Errorf("parse upstream link: %w", err)
+	}
+	if u.Scheme != "hy2" && u.Scheme != "hysteria2" {
+		return nil, fmt.Errorf("upstream must be an hy2:// link, got %q", u.Scheme)
+	}
+	pass := u.User.Username()
+	port, err := strconv.Atoi(cmp.Or(u.Port(), "443"))
+	if u.Hostname() == "" || pass == "" || err != nil {
+		return nil, fmt.Errorf("upstream link needs password@host[:port]")
+	}
+	q := u.Query()
+	out := map[string]any{
+		"type":        "hysteria2",
+		"tag":         "upstream",
+		"server":      u.Hostname(),
+		"server_port": port,
+		"password":    pass,
+		"tls":         map[string]any{"enabled": true, "server_name": cmp.Or(q.Get("sni"), u.Hostname())},
+	}
+	if mport := q.Get("mport"); mport != "" {
+		out["server_ports"] = []string{strings.ReplaceAll(mport, "-", ":")}
+	}
+	if q.Get("obfs") == "salamander" {
+		out["obfs"] = map[string]any{"type": "salamander", "password": q.Get("obfs-password")}
+	}
+	return out, nil
 }

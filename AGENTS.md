@@ -93,6 +93,11 @@ transports, the Telegram bridge, subscriptions, sysctls, and swap. Host-level
 - Telegram Web Proxy: `raw set-webproxy --off` / `--on` (and TUI `Maintenance`)
   stops or starts `tproxy-server` + `mtproto-proxy` and removes or restores the
   `/?bridge=` nginx route while keeping `webproxy_secret` intact.
+- Cascade: `raw set-upstream '<hy2://link>'` on an entry node sends all client
+  traffic (sing-box inbounds incl. AWG and MTProto FakeTLS) through another node's
+  Hysteria2 link (add a client there, take its `hy2://` from `raw list --json`);
+  `raw set-upstream --clear` returns to direct. `tproxy-server`/`mtproto-proxy`
+  still dial Telegram direct.
 - Client toggle: `raw disable <name>` and `raw enable <name>` (and TUI
   `Client Details`) turn a client off in `sing-box` and empty its subscription
   while preserving its UUID, AWG keys, and subscription URL.

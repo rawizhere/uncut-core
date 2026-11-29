@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -82,6 +83,7 @@ func main() {
 	rootCmd.AddCommand(setProtocolsCmd())
 	rootCmd.AddCommand(setClientProtocolsCmd())
 	rootCmd.AddCommand(setWebProxyCmd())
+	rootCmd.AddCommand(setUpstreamCmd())
 	rootCmd.AddCommand(breaking(setMTProtoTLSCmd()))
 	rootCmd.AddCommand(breaking(setSNICmd()))
 	rootCmd.AddCommand(setCertCmd())
@@ -528,6 +530,7 @@ func infoCmd() *cobra.Command {
 			fmt.Printf("protocols:     %s\n", strings.Join(info.Protocols, ", "))
 			fmt.Printf("clients:       %d\n", info.Clients)
 			fmt.Printf("cert expires:  %s\n", info.CertExpires)
+			fmt.Printf("upstream:      %s\n", cmp.Or(info.Upstream, "direct"))
 			if !info.WebProxyEnabled {
 				fmt.Println("tg web proxy:  off (raw set-webproxy --on)")
 			} else if info.WebProxyURL != "" {
@@ -780,6 +783,35 @@ func setWebProxyCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&on, "on", false, "enable Telegram Web Proxy")
 	cmd.Flags().BoolVar(&off, "off", false, "disable Telegram Web Proxy")
+	return cmd
+}
+
+func setUpstreamCmd() *cobra.Command {
+	var clearUpstream bool
+	cmd := &cobra.Command{
+		Use:   "set-upstream [hy2-link]",
+		Short: "Cascade: send all client traffic through another node's hy2:// link; --clear goes back to direct",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if clearUpstream == (len(args) == 1) {
+				return fmt.Errorf("pass an hy2:// link or --clear")
+			}
+			link := ""
+			if len(args) == 1 {
+				link = args[0]
+			}
+			if err := nodeops.SetUpstream(cmd.Context(), store, opts, link); err != nil {
+				return err
+			}
+			if link == "" {
+				fmt.Println("Upstream cleared: client traffic leaves direct")
+			} else {
+				fmt.Println("Upstream set: client traffic leaves through the upstream node")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&clearUpstream, "clear", false, "drop the upstream and leave direct")
 	return cmd
 }
 
