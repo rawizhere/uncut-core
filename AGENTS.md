@@ -97,7 +97,10 @@ transports, the Telegram bridge, subscriptions, sysctls, and swap. Host-level
   traffic (sing-box inbounds incl. AWG and MTProto FakeTLS) through another node's
   Hysteria2 link (add a client there, take its `hy2://` from `raw list --json`);
   `raw set-upstream --clear` returns to direct. `tproxy-server`/`mtproto-proxy`
-  still dial Telegram direct.
+  still dial Telegram direct. With an upstream set, RU traffic stays local:
+  `ru-blocked-all` (forkop-lists) goes upstream, `ru-only`, `.ru`/`.рф`/`.su` and
+  `geoip-ru` (runetfreedom) go direct, the rest goes upstream. sing-box downloads
+  these rule sets itself and refreshes them every 24h (cached in `cache.db`).
 - Client toggle: `raw disable <name>` and `raw enable <name>` (and TUI
   `Client Details`) turn a client off in `sing-box` and empty its subscription
   while preserving its UUID, AWG keys, and subscription URL.
