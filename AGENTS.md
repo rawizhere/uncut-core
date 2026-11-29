@@ -40,7 +40,7 @@ This repository intentionally has no unit tests.
 Ask the operator first. Do not start without answers:
 
 1. SSH access: user, host, port.
-2. Domain that already has a DNS-only A record pointing to that server.
+2. Domain that already has a DNS-only A record (and optionally AAAA) pointing to that server.
    A Cloudflare-proxied record breaks the transports.
 3. Email for Let's Encrypt.
 4. Node tag, a short label appended to client links (default: de).
@@ -68,7 +68,7 @@ Then run these steps in order:
     fail2ban-client status                        # sshd + uncut-dos + uncut-honeypot
 
 `raw doctor` (`--json` for a machine-readable list) checks the daemon, configs,
-DNS (an AAAA record fails because the node is IPv4-only), ports, certificate,
+DNS (an optional AAAA must match the host's global IPv6), ports, certificate,
 transports, the Telegram bridge, subscriptions, sysctls, and swap. Host-level
 `ufw` and `fail2ban` live outside the container, hence those last two checks.
 

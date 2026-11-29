@@ -90,7 +90,7 @@ Description=Hysteria2 port hopping: UDP $HOP onto 443
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'iptables -t nat -S PREROUTING | while read -r op chain rest; do case "\$op \$chain \$rest" in "-A PREROUTING "*"-p udp"*"-j REDIRECT --to-ports 443"*) iptables -t nat -D "\$chain" \$rest ;; esac; done; iptables -t nat -A PREROUTING -p udp --dport $HOP -j REDIRECT --to-ports 443'
+ExecStart=/bin/sh -c 'iptables -t nat -S PREROUTING | while read -r op chain rest; do case "\$op \$chain \$rest" in "-A PREROUTING "*"-p udp"*"-j REDIRECT --to-ports 443"*) iptables -t nat -D "\$chain" \$rest ;; esac; done; iptables -t nat -A PREROUTING -p udp --dport $HOP -j REDIRECT --to-ports 443; ip6tables -t nat -S PREROUTING | while read -r op chain rest; do case "\$op \$chain \$rest" in "-A PREROUTING "*"-p udp"*"-j REDIRECT --to-ports 443"*) ip6tables -t nat -D "\$chain" \$rest ;; esac; done; ip6tables -t nat -A PREROUTING -p udp --dport $HOP -j REDIRECT --to-ports 443'
 
 [Install]
 WantedBy=multi-user.target
@@ -107,7 +107,7 @@ Description=External TLS port redirect: TCP $TLSPORT onto 443
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/bin/sh -c 'iptables -t nat -S PREROUTING | while read -r op chain rest; do case "\$op \$chain \$rest" in "-A PREROUTING "*"-p tcp"*"-j REDIRECT --to-ports 443"*) iptables -t nat -D "\$chain" \$rest ;; esac; done; iptables -t nat -A PREROUTING -p tcp --dport $TLSPORT -j REDIRECT --to-ports 443'
+ExecStart=/bin/sh -c 'iptables -t nat -S PREROUTING | while read -r op chain rest; do case "\$op \$chain \$rest" in "-A PREROUTING "*"-p tcp"*"-j REDIRECT --to-ports 443"*) iptables -t nat -D "\$chain" \$rest ;; esac; done; iptables -t nat -A PREROUTING -p tcp --dport $TLSPORT -j REDIRECT --to-ports 443; ip6tables -t nat -S PREROUTING | while read -r op chain rest; do case "\$op \$chain \$rest" in "-A PREROUTING "*"-p tcp"*"-j REDIRECT --to-ports 443"*) ip6tables -t nat -D "\$chain" \$rest ;; esac; done; ip6tables -t nat -A PREROUTING -p tcp --dport $TLSPORT -j REDIRECT --to-ports 443'
 
 [Install]
 WantedBy=multi-user.target
@@ -119,10 +119,12 @@ else
 	systemctl disable --now uncut-tls-port.service >/dev/null 2>&1 || true
 	rm -f /etc/systemd/system/uncut-tls-port.service
 	systemctl daemon-reload
-	iptables -t nat -S PREROUTING | while read -r op chain rest; do
-		case "$op $chain $rest" in
-			"-A PREROUTING "*"-p tcp"*"-j REDIRECT --to-ports 443"*) iptables -t nat -D "$chain" $rest ;;
-		esac
+	for t in iptables ip6tables; do
+		$t -t nat -S PREROUTING | while read -r op chain rest; do
+			case "$op $chain $rest" in
+				"-A PREROUTING "*"-p tcp"*"-j REDIRECT --to-ports 443"*) $t -t nat -D "$chain" $rest ;;
+			esac
+		done
 	done
 fi
 

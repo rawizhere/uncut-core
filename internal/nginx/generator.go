@@ -177,6 +177,7 @@ map $status $log_probe {
 
 server {
     listen 80 default_server;
+    listen [::]:80 default_server;
     server_name _;
     server_tokens off;
     return 301 https://$host$request_uri;
@@ -184,6 +185,7 @@ server {
 
 server {
     listen 80;
+    listen [::]:80;
     server_name {{.Domain}};
     server_tokens off;
 
