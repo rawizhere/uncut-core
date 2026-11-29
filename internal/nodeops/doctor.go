@@ -377,7 +377,7 @@ func checkEgress(ctx context.Context, settings config.Settings) Check {
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}
 	fix := "raw menu: Maintenance, Rebuild & Reload Configs; WARP can ignore handshakes after a sing-box restart until the next reload"
 	if via == "upstream" {
-		fix = "check the upstream nodes: raw doctor there, and the hy2 links in raw set-upstream"
+		fix = "check the upstream nodes: raw doctor there, and the links in raw set-upstream"
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.cloudflare.com/cdn-cgi/trace", nil)
 	if err != nil {

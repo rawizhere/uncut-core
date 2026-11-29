@@ -99,13 +99,14 @@ socks inbound `egress-probe` on 127.0.0.1:2400), subscriptions, sysctls, and swa
   `/?bridge=` nginx route while keeping `webproxy_secret` intact.
 - Cascade: `raw set-upstream '<hy2://link>' ['<hy2://link>'...]` on an entry node sends
   all client traffic (sing-box inbounds incl. AWG and MTProto FakeTLS) through other
-  nodes' Hysteria2 links (add a client there, take its `hy2://` from its subscription file, see Live node paths);
+  nodes' links (add a client there, take its `hy2://` or `vless://` from its subscription file, see Live node paths;
+  `vless://` takes Reality or TLS over tcp, xhttp, ws, httpupgrade, grpc, so list TCP links after hy2 as a QUIC-block fallback);
   `raw set-upstream --clear` returns to direct. `tproxy-server`/`mtproto-proxy`
   still dial Telegram direct. With an upstream set, RU traffic stays local:
   `ru-blocked-all` (forkop-lists) goes upstream, `ru-only`, `.ru`/`.рф`/`.su` and
   `geoip-ru` (runetfreedom) go direct, the rest goes upstream. sing-box downloads
   these rule sets itself and refreshes them every 24h (cached in `cache.db`).
-  Links sit in a sing-box `fallback` group in the given order; a domain link becomes
+  Links sit in a sing-box `fallback` group in the given order; a domain hy2 link becomes
   two members, IPv6 first, then IPv4. A member that fails to dial is skipped for 1m,
   then retried first, so traffic returns to the preferred link once it recovers.
 - Egress: `raw set-egress warp` registers a free Cloudflare WARP device and sends all client

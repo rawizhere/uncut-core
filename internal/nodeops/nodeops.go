@@ -568,7 +568,7 @@ func SetWebProxyEnabled(ctx context.Context, store *db.Store, opts setup.Options
 	return nil
 }
 
-// SetUpstream routes all client traffic through other nodes' hy2:// links (cascade), first link preferred;
+// SetUpstream routes all client traffic through other nodes' hy2:// or vless:// links (cascade), first link preferred;
 // no links goes back to direct.
 func SetUpstream(ctx context.Context, store *db.Store, opts setup.Options, links []string) error {
 	for _, link := range links {

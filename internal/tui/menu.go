@@ -1048,7 +1048,7 @@ func (m *Menu) manageEgress(ctx context.Context) {
 			huh.NewSelect[string]().
 				Title("Client traffic now leaves: "+state).
 				Options(
-					huh.NewOption("1. Cascade: set upstream hy2:// links", "upstream"),
+					huh.NewOption("1. Cascade: set upstream links", "upstream"),
 					huh.NewOption("2. Cascade: clear upstream", "upstream_clear"),
 					huh.NewOption("3. Egress: exit through Cloudflare WARP", "warp"),
 					huh.NewOption("4. Egress: clear WARP", "warp_clear"),
@@ -1065,7 +1065,7 @@ func (m *Menu) manageEgress(ctx context.Context) {
 	case "upstream":
 		links := s.Upstream
 		if err := huh.NewForm(huh.NewGroup(huh.NewText().
-			Title("hy2:// links of the exit nodes, one per line, preferred first").
+			Title("hy2:// or vless:// links of the exit nodes, one per line, preferred first (hy2 before TCP)").
 			Value(&links))).Run(); err != nil {
 			return
 		}
