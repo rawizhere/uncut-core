@@ -265,7 +265,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 		inbound := map[string]any{
 			"type":        "hysteria2",
 			"tag":         "hysteria2",
-			"listen":      "0.0.0.0",
+			"listen":      "::",
 			"listen_port": 443,
 			"users":       users,
 			"tls": map[string]any{

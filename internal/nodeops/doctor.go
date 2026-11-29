@@ -86,9 +86,19 @@ func checkConfigs(ctx context.Context, opts setup.Options) Check {
 func checkDNS(ctx context.Context, settings config.Settings) []Check {
 	domain := settings.Domain
 	checks := []Check{}
-	// The node runs IPv4 only: any AAAA sends v6-preferring clients somewhere that is not this node.
+	// An AAAA is optional, but a wrong one sends v6-preferring clients somewhere that is not this node.
 	if v6, err := net.DefaultResolver.LookupIP(ctx, "ip6", domain); err == nil && len(v6) > 0 {
-		checks = append(checks, Check{Name: "dns aaaa", Detail: domain + " has AAAA " + v6[0].String(), Fix: "remove the AAAA record: the node serves IPv4 only"})
+		c := Check{Name: "dns aaaa", Detail: domain + " -> " + v6[0].String(), Fix: "point the AAAA record at this host's global IPv6 or remove it"}
+		addrs, _ := net.InterfaceAddrs()
+		for _, a := range addrs {
+			if n, ok := a.(*net.IPNet); ok && n.IP.Equal(v6[0]) {
+				c.Pass = true
+			}
+		}
+		if !c.Pass {
+			c.Detail += " is not an address of this host"
+		}
+		checks = append(checks, c)
 	}
 	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", domain)
 	if err != nil {
