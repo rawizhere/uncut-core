@@ -21,7 +21,8 @@ SQLite store, serves subscriptions and a TUI, and ships in one container.
 - `internal/transport/` and `internal/links/` generate random paths and Telegram proxy links.
 - `internal/tui/` implements the interactive `raw menu`.
 - `deployments/` contains `Dockerfile`, `docker-compose.yml`, `install.sh`, `host.sh`, `start.sh`, `logrotate.conf`, and `fail2ban/`.
-- Live node paths: compose dir `/opt/uncut/uncut-core/deployments` (`.env`), volumes `/opt/uncut/data` (`uncut.db`, `logs/`, backups) and `/opt/uncut/install` (`config.json`, `certs/`, optional `bin/sing-box`), and container nginx stream `/etc/nginx/stream-conf.d/uncut-stream.conf`.
+- Live node paths: compose dir `/opt/uncut/uncut-core/deployments` (`.env`), volumes `/opt/uncut/data` (`uncut.db`, `logs/`, backups) and `/opt/uncut/install` (`/opt/sing-box` in the container: rendered sing-box `config.json`, `certs/`, optional `bin/sing-box`), container nginx stream `/etc/nginx/stream-conf.d/uncut-stream.conf`, and container subscriptions `/var/www/cdn/subs/<sub_hash>` (base64 link list).
+- `raw list --json` is `{clients:[{name, uuid, sub_hash, subscription, protocols, disabled}], domain, mtproto_raw_secret}` with no links; a client's `hy2://`, `wireguard://` and other links: `docker exec uncut-node base64 -d /var/www/cdn/subs/<sub_hash>`.
 
 ## Local checks before push
 
@@ -95,7 +96,7 @@ transports, the Telegram bridge, subscriptions, sysctls, and swap. Host-level
   `/?bridge=` nginx route while keeping `webproxy_secret` intact.
 - Cascade: `raw set-upstream '<hy2://link>' ['<hy2://link>'...]` on an entry node sends
   all client traffic (sing-box inbounds incl. AWG and MTProto FakeTLS) through other
-  nodes' Hysteria2 links (add a client there, take its `hy2://` from `raw list --json`);
+  nodes' Hysteria2 links (add a client there, take its `hy2://` from its subscription file, see Live node paths);
   `raw set-upstream --clear` returns to direct. `tproxy-server`/`mtproto-proxy`
   still dial Telegram direct. With an upstream set, RU traffic stays local:
   `ru-blocked-all` (forkop-lists) goes upstream, `ru-only`, `.ru`/`.рф`/`.su` and
