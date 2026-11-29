@@ -20,6 +20,8 @@ const (
 	warpProbeEvery = 30 * time.Second
 	warpDownAfter  = 3
 	warpUpAfter    = 2
+	// A stalled WARP handshake can stay unanswered until sing-box re-creates the endpoint, so while down it reloads this often, in probes.
+	warpRetryEvery = 10
 )
 
 // watchWARP probes WARP through the loopback probe inbound and flips egress_down, so a dead WARP costs the exit node minutes, not the whole cascade.
@@ -51,6 +53,11 @@ func watchWARP(ctx context.Context, store *db.Store, opts setup.Options, rebuild
 			down = true
 		case down && oks == warpUpAfter:
 			down = false
+		case down && fails > 0 && fails%warpRetryEvery == 0:
+			if err := rebuild(ctx, nil); err != nil {
+				slog.Warn("Failed to reload sing-box to retry WARP", "error", err)
+			}
+			continue
 		default:
 			continue
 		}
