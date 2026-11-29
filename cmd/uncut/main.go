@@ -826,7 +826,7 @@ func setEgressCmd() *cobra.Command {
 			if clearEgress {
 				fmt.Println("Egress cleared: client traffic leaves from the node's own address")
 			} else {
-				fmt.Println("Egress set: client traffic exits through Cloudflare WARP; if WARP is down, it does not leave at all")
+				fmt.Println("Egress set: client traffic exits through Cloudflare WARP; while WARP is down, it exits direct")
 			}
 			return nil
 		},

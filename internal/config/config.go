@@ -69,7 +69,7 @@ var Ports = LoopbackPorts{
 	Reality: 8443, RealityProxyStrip: 18443,
 	HTTPSBackend: 8442, HTTPSFallback: 8440, H3Masq: 8441,
 	MTProtoBridge: 2398, MTProtoTLS: 2399, MTProtoProxyStrip: 12399,
-	DoH: 3053,
+	DoH: 3053, WARPProbe: 2400,
 }
 
 type LoopbackPorts struct {
@@ -83,6 +83,8 @@ type LoopbackPorts struct {
 	// MTProtoBridge is the plain mtproto-proxy only tproxy reaches; MTProtoTLS the sing-box FakeTLS inbound; MTProtoProxyStrip strips proxy_protocol.
 	MTProtoBridge, MTProtoTLS, MTProtoProxyStrip int
 	DoH                                          int
+	// WARPProbe is the socks inbound the daemon checks WARP through, whichever way client traffic currently exits.
+	WARPProbe int
 }
 
 // ProtocolPort is the loopback TCP inbound of a protocol; false for hysteria2, which owns UDP 443.
@@ -217,6 +219,8 @@ type Settings struct {
 	Upstream string `json:"upstream,omitempty"`
 	// Egress holds a WARPAccount as JSON; set and no Upstream, client traffic exits through Cloudflare WARP, never the node's own address.
 	Egress string `json:"egress,omitempty"`
+	// EgressDown is set by the daemon while its WARP probe fails; client traffic then exits direct until WARP answers again.
+	EgressDown bool `json:"egress_down,omitempty"`
 	// Fingerprint is the uTLS fingerprint clients put in their ClientHello; a client-side parameter, the server never sees it.
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// MTProtoTLSDomain is the optional third-party domain for the FakeTLS branch. Empty means the branch is off.

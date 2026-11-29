@@ -582,7 +582,7 @@ func SetUpstream(ctx context.Context, store *db.Store, opts setup.Options, links
 	return setup.Reload(ctx)
 }
 
-// SetEgress registers a Cloudflare WARP device and makes client traffic exit through it; clear goes back to the node's own address.
+// SetEgress registers a Cloudflare WARP device and makes client traffic exit through it, direct while the daemon sees WARP down; clear goes back to the node's own address.
 func SetEgress(ctx context.Context, store *db.Store, clear bool) error {
 	value := ""
 	if !clear {
@@ -594,6 +594,9 @@ func SetEgress(ctx context.Context, store *db.Store, clear bool) error {
 		value = string(b)
 	}
 	if err := store.SetSetting("egress", value); err != nil {
+		return fmt.Errorf("save egress: %w", err)
+	}
+	if err := store.SetSetting("egress_down", ""); err != nil {
 		return fmt.Errorf("save egress: %w", err)
 	}
 	return setup.Reload(ctx)
