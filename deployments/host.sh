@@ -23,7 +23,7 @@ fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 # iptables-persistent conflicts with ufw and apt silently removes one for the other, so ufw owns the filter rules and the hop redirect has its own unit.
-apt-get install -y -qq ufw fail2ban >/dev/null
+apt-get install -y -qq ufw fail2ban jq >/dev/null
 apt-get purge -y -qq iptables-persistent netfilter-persistent >/dev/null 2>&1 || true
 
 # A clock that drifts or jumps wedges sing-box timers and the node serves dead transports while every process looks alive.
