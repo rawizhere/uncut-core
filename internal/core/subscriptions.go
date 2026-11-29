@@ -54,16 +54,19 @@ func GenerateHysteria2Link(client config.Client, s config.Settings) string {
 	if pass == "" {
 		pass = client.UUID
 	}
-	// sni explicit: clients that resolve the server to an IP (Throne) otherwise verify the cert against that IP.
-	link := fmt.Sprintf("hy2://%s@%s:443?sni=%s", pass, s.Domain, s.Domain)
+	link := fmt.Sprintf("hy2://%s@%s:443", pass, s.Domain)
 	// Obfs only when the node generated a password; params must match the inbound or the client hears silence.
 	if s.Hysteria2Obfs != "" {
-		link += "&obfs=salamander&obfs-password=" + s.Hysteria2Obfs
+		link += "?obfs=salamander&obfs-password=" + s.Hysteria2Obfs
 	}
 	// mport only when the host has the DNAT range; a closed range would kill the whole link.
 	// hy2 URI spec wants a dash in the range (mport=20000-30000); the colon form is sing-box-server only.
 	if s.Hysteria2HopPorts != "" {
-		link += "&mport=" + strings.ReplaceAll(s.Hysteria2HopPorts, ":", "-")
+		sep := "?"
+		if strings.Contains(link, "?") {
+			sep = "&"
+		}
+		link += sep + "mport=" + strings.ReplaceAll(s.Hysteria2HopPorts, ":", "-")
 	}
 	return link + "#" + linkLabel(client.Name, "hysteria2", s.Tag)
 }
