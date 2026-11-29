@@ -139,10 +139,8 @@ func (s *Supervisor) startProcess(name string, mp *ManagedProcess) {
 		if time.Since(proc.Started) > 30*time.Second {
 			proc.Backoff = 0
 		}
-		proc.Backoff *= 2
-		if proc.Backoff > 30*time.Second {
-			proc.Backoff = 30 * time.Second
-		}
+		// Starts at 1s: a zero backoff doubles to zero and a crash loop spins hot.
+		proc.Backoff = min(max(proc.Backoff*2, time.Second), 30*time.Second)
 		backoff := proc.Backoff
 		s.mu.Unlock()
 

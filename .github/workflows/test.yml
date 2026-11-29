@@ -31,6 +31,8 @@ jobs:
           cache: false
       - name: check go.mod is tidy
         run: go mod tidy -diff
+      - name: run tests
+        run: go test ./...
       - name: run golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:
