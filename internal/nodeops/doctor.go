@@ -233,17 +233,20 @@ func udpListens(port string) bool {
 		return false
 	}
 	hexPort := fmt.Sprintf("%04X", num)
-	data, err := os.ReadFile("/proc/net/udp")
-	if err != nil {
-		return false
-	}
-	for _, line := range strings.Split(string(data), "\n")[1:] {
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
+	// A dual-stack socket on :: shows up only in udp6.
+	for _, f := range []string{"/proc/net/udp", "/proc/net/udp6"} {
+		data, err := os.ReadFile(f)
+		if err != nil {
 			continue
 		}
-		if addr := strings.Split(fields[1], ":"); len(addr) == 2 && addr[1] == hexPort {
-			return true
+		for _, line := range strings.Split(string(data), "\n")[1:] {
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue
+			}
+			if addr := strings.Split(fields[1], ":"); len(addr) == 2 && addr[1] == hexPort {
+				return true
+			}
 		}
 	}
 	return false
