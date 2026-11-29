@@ -93,16 +93,17 @@ transports, the Telegram bridge, subscriptions, sysctls, and swap. Host-level
 - Telegram Web Proxy: `raw set-webproxy --off` / `--on` (and TUI `Maintenance`)
   stops or starts `tproxy-server` + `mtproto-proxy` and removes or restores the
   `/?bridge=` nginx route while keeping `webproxy_secret` intact.
-- Cascade: `raw set-upstream '<hy2://link>'` on an entry node sends all client
-  traffic (sing-box inbounds incl. AWG and MTProto FakeTLS) through another node's
-  Hysteria2 link (add a client there, take its `hy2://` from `raw list --json`);
+- Cascade: `raw set-upstream '<hy2://link>' ['<hy2://link>'...]` on an entry node sends
+  all client traffic (sing-box inbounds incl. AWG and MTProto FakeTLS) through other
+  nodes' Hysteria2 links (add a client there, take its `hy2://` from `raw list --json`);
   `raw set-upstream --clear` returns to direct. `tproxy-server`/`mtproto-proxy`
   still dial Telegram direct. With an upstream set, RU traffic stays local:
   `ru-blocked-all` (forkop-lists) goes upstream, `ru-only`, `.ru`/`.рф`/`.su` and
   `geoip-ru` (runetfreedom) go direct, the rest goes upstream. sing-box downloads
   these rule sets itself and refreshes them every 24h (cached in `cache.db`).
-  A domain upstream is dialed over IPv4 and IPv6 as two outbounds under a `urltest`
-  group, so the cascade survives either family being cut.
+  Links sit in a sing-box `fallback` group in the given order; a domain link becomes
+  two members, IPv6 first, then IPv4. A member that fails to dial is skipped for 1m,
+  then retried first, so traffic returns to the preferred link once it recovers.
 - Client toggle: `raw disable <name>` and `raw enable <name>` (and TUI
   `Client Details`) turn a client off in `sing-box` and empty its subscription
   while preserving its UUID, AWG keys, and subscription URL.

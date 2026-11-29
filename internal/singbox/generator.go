@@ -41,14 +41,14 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 	}
 	exit := "direct"
 	if settings.Upstream != "" {
-		up, err := UpstreamOutbound(settings.Upstream)
+		ups, err := upstreamOutbounds(settings.Upstream)
 		if err != nil {
 			return nil, err
 		}
 		// First outbound is sing-box's default route, so every inbound leaves through the upstream.
-		out["outbounds"] = append(upstreamOutbounds(up), map[string]any{"type": "direct", "tag": "direct"})
+		out["outbounds"] = append(ups, map[string]any{"type": "direct", "tag": "direct"})
 		out["dns"] = map[string]any{"servers": []map[string]any{{"type": "local", "tag": "local"}}}
-		exit = up["tag"].(string)
+		exit = "upstream"
 		out["route"] = ruBypassRoute(exit)
 		out["experimental"] = map[string]any{"cache_file": map[string]any{
 			"enabled": true, "path": filepath.Join(cmp.Or(settings.InstallDir, "/opt/sing-box"), "cache.db"),
@@ -329,22 +329,47 @@ func UpstreamOutbound(link string) (map[string]any, error) {
 	return out, nil
 }
 
-// upstreamOutbounds dials a domain upstream over IPv4 and IPv6 separately: QUIC sticks to one address,
-// so a urltest group keeps the cascade up when either family is cut.
-func upstreamOutbounds(up map[string]any) []map[string]any {
-	if net.ParseIP(up["server"].(string)) != nil {
-		return []map[string]any{up}
+// UpstreamLinks splits the stored upstream setting: one hy2:// link per line, highest priority first.
+func UpstreamLinks(setting string) []string {
+	var links []string
+	for _, l := range strings.Split(setting, "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			links = append(links, l)
+		}
 	}
-	group := map[string]any{"type": "urltest", "tag": up["tag"], "interval": "1m"}
-	var members []map[string]any
-	for _, fam := range []string{"4", "6"} {
-		m := maps.Clone(up)
-		m["tag"] = up["tag"].(string) + "-v" + fam
-		m["domain_resolver"] = map[string]any{"server": "local", "strategy": "ipv" + fam + "_only"}
-		members = append(members, m)
+	return links
+}
+
+// upstreamOutbounds puts every upstream link behind one ordered "upstream" fallback group: links in priority
+// order, a domain link dialed over IPv6 first and IPv4 second (QUIC sticks to one address, so each family
+// is its own outbound). A member that fails to dial is skipped for a minute, then tried again first.
+func upstreamOutbounds(setting string) ([]map[string]any, error) {
+	group := map[string]any{"type": "fallback", "tag": "upstream"}
+	out := []map[string]any{group}
+	var tags []string
+	for i, link := range UpstreamLinks(setting) {
+		up, err := UpstreamOutbound(link)
+		if err != nil {
+			return nil, err
+		}
+		up["tag"] = fmt.Sprintf("upstream-%d", i+1)
+		members := []map[string]any{up}
+		if net.ParseIP(up["server"].(string)) == nil {
+			members = nil
+			for _, fam := range []string{"6", "4"} {
+				m := maps.Clone(up)
+				m["tag"] = up["tag"].(string) + "-v" + fam
+				m["domain_resolver"] = map[string]any{"server": "local", "strategy": "ipv" + fam + "_only"}
+				members = append(members, m)
+			}
+		}
+		for _, m := range members {
+			tags = append(tags, m["tag"].(string))
+		}
+		out = append(out, members...)
 	}
-	group["outbounds"] = []string{members[0]["tag"].(string), members[1]["tag"].(string)}
-	return append([]map[string]any{group}, members...)
+	group["outbounds"] = tags
+	return out, nil
 }
 
 // ruBypassRoute keeps a cascade entry node's Russian traffic local: blocked-in-RU goes to the upstream,
