@@ -182,7 +182,6 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 		slog.Info("Telegram MTProxy configuration refreshed, mtproto-proxy restarted")
 	})
 
-	go watchWARP(ctx, store, opts, rebuild)
 	go serveControl(ctx, sup, rebuild)
 
 	slog.Info("Uncut Core daemon started successfully", "timezone", appCfg.Timezone, "domain", settings.Domain)
