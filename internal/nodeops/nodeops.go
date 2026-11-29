@@ -4,6 +4,7 @@ package nodeops
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -577,6 +578,23 @@ func SetUpstream(ctx context.Context, store *db.Store, opts setup.Options, links
 	}
 	if err := store.SetSetting("upstream", strings.Join(links, "\n")); err != nil {
 		return fmt.Errorf("save upstream: %w", err)
+	}
+	return setup.Reload(ctx)
+}
+
+// SetEgress registers a Cloudflare WARP device and makes client traffic exit through it; clear goes back to the node's own address.
+func SetEgress(ctx context.Context, store *db.Store, clear bool) error {
+	value := ""
+	if !clear {
+		acc, err := core.RegisterWARP(ctx)
+		if err != nil {
+			return err
+		}
+		b, _ := json.Marshal(acc)
+		value = string(b)
+	}
+	if err := store.SetSetting("egress", value); err != nil {
+		return fmt.Errorf("save egress: %w", err)
 	}
 	return setup.Reload(ctx)
 }

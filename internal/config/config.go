@@ -215,6 +215,8 @@ type Settings struct {
 	WebProxyDisabled bool `json:"webproxy_disabled,omitempty"`
 	// Upstream holds hy2:// links to other nodes, one per line, first preferred; set, client traffic leaves through them (cascade).
 	Upstream string `json:"upstream,omitempty"`
+	// Egress holds a WARPAccount as JSON; set and no Upstream, client traffic exits through Cloudflare WARP, never the node's own address.
+	Egress string `json:"egress,omitempty"`
 	// Fingerprint is the uTLS fingerprint clients put in their ClientHello; a client-side parameter, the server never sees it.
 	Fingerprint string `json:"fingerprint,omitempty"`
 	// MTProtoTLSDomain is the optional third-party domain for the FakeTLS branch. Empty means the branch is off.
@@ -364,3 +366,10 @@ const (
 	AmneziaWGJmin    = 40
 	AmneziaWGJmax    = 70
 )
+
+// WARPAccount is a registered Cloudflare WARP device: the WireGuard keys and tunnel addresses.
+type WARPAccount struct {
+	PrivateKey    string   `json:"private_key"`
+	PeerPublicKey string   `json:"peer_public_key"`
+	Address       []string `json:"address"`
+}

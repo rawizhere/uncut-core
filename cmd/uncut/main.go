@@ -84,6 +84,7 @@ func main() {
 	rootCmd.AddCommand(setClientProtocolsCmd())
 	rootCmd.AddCommand(setWebProxyCmd())
 	rootCmd.AddCommand(setUpstreamCmd())
+	rootCmd.AddCommand(setEgressCmd())
 	rootCmd.AddCommand(breaking(setMTProtoTLSCmd()))
 	rootCmd.AddCommand(breaking(setSNICmd()))
 	rootCmd.AddCommand(setCertCmd())
@@ -807,6 +808,30 @@ func setUpstreamCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&clearUpstream, "clear", false, "drop the upstream and leave direct")
+	return cmd
+}
+
+func setEgressCmd() *cobra.Command {
+	var clearEgress bool
+	cmd := &cobra.Command{
+		Use:   "set-egress warp",
+		Short: "Exit client traffic through Cloudflare WARP instead of the node's own address; --clear goes back to direct",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if clearEgress == (len(args) == 1 && args[0] == "warp") {
+				return fmt.Errorf("pass warp or --clear")
+			}
+			if err := nodeops.SetEgress(cmd.Context(), store, clearEgress); err != nil {
+				return err
+			}
+			if clearEgress {
+				fmt.Println("Egress cleared: client traffic leaves from the node's own address")
+			} else {
+				fmt.Println("Egress set: client traffic exits through Cloudflare WARP; if WARP is down, it does not leave at all")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&clearEgress, "clear", false, "exit from the node's own address again")
 	return cmd
 }
 
