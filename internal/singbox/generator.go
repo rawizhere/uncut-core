@@ -346,9 +346,16 @@ func UpstreamOutbound(link string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse upstream link: %w", err)
 	}
-	if u.Scheme != "hy2" && u.Scheme != "hysteria2" {
-		return nil, fmt.Errorf("upstream must be an hy2:// link, got %q", u.Scheme)
+	switch u.Scheme {
+	case "hy2", "hysteria2":
+		return hysteria2Upstream(u)
+	case "vless":
+		return vlessUpstream(u)
 	}
+	return nil, fmt.Errorf("upstream must be an hy2:// or vless:// link, got %q", u.Scheme)
+}
+
+func hysteria2Upstream(u *url.URL) (map[string]any, error) {
 	pass := u.User.Username()
 	port, err := strconv.Atoi(cmp.Or(u.Port(), "443"))
 	if u.Hostname() == "" || pass == "" || err != nil {
@@ -372,7 +379,52 @@ func UpstreamOutbound(link string) (map[string]any, error) {
 	return out, nil
 }
 
-// UpstreamLinks splits the stored upstream setting: one hy2:// link per line, highest priority first.
+// vlessUpstream reads the vless:// links this project issues: Reality over tcp, or TLS over xhttp, ws, httpupgrade or grpc.
+func vlessUpstream(u *url.URL) (map[string]any, error) {
+	uuid := u.User.Username()
+	port, err := strconv.Atoi(cmp.Or(u.Port(), "443"))
+	if u.Hostname() == "" || uuid == "" || err != nil {
+		return nil, fmt.Errorf("upstream link needs uuid@host[:port]")
+	}
+	q := u.Query()
+	out := map[string]any{
+		"type":        "vless",
+		"tag":         "upstream",
+		"server":      u.Hostname(),
+		"server_port": port,
+		"uuid":        uuid,
+	}
+	if flow := q.Get("flow"); flow != "" {
+		out["flow"] = flow
+	}
+	utls := map[string]any{"enabled": true, "fingerprint": cmp.Or(q.Get("fp"), config.DefaultFingerprint)}
+	switch q.Get("security") {
+	case "reality":
+		out["tls"] = map[string]any{"enabled": true, "server_name": q.Get("sni"), "utls": utls,
+			"reality": map[string]any{"enabled": true, "public_key": q.Get("pbk"), "short_id": q.Get("sid")}}
+	case "tls":
+		out["tls"] = map[string]any{"enabled": true, "server_name": cmp.Or(q.Get("sni"), q.Get("host"), u.Hostname()), "utls": utls}
+	default:
+		return nil, fmt.Errorf("upstream vless link needs security=reality or tls")
+	}
+	switch q.Get("type") {
+	case "", "tcp":
+	case "xhttp":
+		out["transport"] = map[string]any{"type": "xhttp", "path": q.Get("path"), "host": q.Get("host"),
+			"mode": cmp.Or(q.Get("mode"), "packet-up"), "x_padding_bytes": "100-1000"}
+	case "ws":
+		out["transport"] = map[string]any{"type": "ws", "path": q.Get("path"), "headers": map[string]any{"Host": cmp.Or(q.Get("host"), u.Hostname())}}
+	case "httpupgrade":
+		out["transport"] = map[string]any{"type": "httpupgrade", "path": q.Get("path"), "host": q.Get("host")}
+	case "grpc":
+		out["transport"] = map[string]any{"type": "grpc", "service_name": q.Get("serviceName")}
+	default:
+		return nil, fmt.Errorf("upstream vless transport %q is not supported", q.Get("type"))
+	}
+	return out, nil
+}
+
+// UpstreamLinks splits the stored upstream setting: one hy2:// or vless:// link per line, highest priority first.
 func UpstreamLinks(setting string) []string {
 	var links []string
 	for _, l := range strings.Split(setting, "\n") {
@@ -384,7 +436,7 @@ func UpstreamLinks(setting string) []string {
 }
 
 // upstreamOutbounds puts every upstream link behind one ordered "upstream" fallback group: links in priority
-// order, a domain link dialed over IPv6 first and IPv4 second (QUIC sticks to one address, so each family
+// order, a domain hy2 link dialed over IPv6 first and IPv4 second (QUIC sticks to one address, so each family
 // is its own outbound). A member that fails to dial is skipped for a minute, then tried again first.
 func upstreamOutbounds(setting string) ([]map[string]any, error) {
 	group := map[string]any{"type": "fallback", "tag": "upstream"}
@@ -397,7 +449,11 @@ func upstreamOutbounds(setting string) ([]map[string]any, error) {
 		}
 		up["tag"] = fmt.Sprintf("upstream-%d", i+1)
 		members := []map[string]any{up}
-		if net.ParseIP(up["server"].(string)) == nil {
+		domain := net.ParseIP(up["server"].(string)) == nil
+		if domain && up["type"] == "vless" {
+			// TCP falls back across address families by itself, so one member covers both.
+			up["domain_resolver"] = map[string]any{"server": "local"}
+		} else if domain {
 			members = nil
 			for _, fam := range []string{"6", "4"} {
 				m := maps.Clone(up)
@@ -415,8 +471,6 @@ func upstreamOutbounds(setting string) ([]map[string]any, error) {
 	return out, nil
 }
 
-// ruBypassRoute keeps a cascade entry node's Russian traffic local: blocked-in-RU goes to the upstream,
-// RU-only services, RU zones and RU subnets leave direct, everything else goes to the upstream.
 // remoteRuleSet is a list sing-box fetches itself, direct, and refreshes daily.
 func remoteRuleSet(tag, url string) map[string]any {
 	return map[string]any{"type": "remote", "tag": tag, "format": "binary", "url": url,
@@ -447,6 +501,8 @@ func warpRoute() map[string]any {
 	}
 }
 
+// ruBypassRoute keeps a cascade entry node's Russian traffic local: blocked-in-RU goes to the upstream,
+// RU-only services, RU zones and RU subnets leave direct, everything else goes to the upstream.
 func ruBypassRoute(upstream string) map[string]any {
 	return map[string]any{
 		"rule_set": []map[string]any{
