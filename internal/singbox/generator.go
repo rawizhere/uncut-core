@@ -47,12 +47,9 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 		}
 		// First outbound is sing-box's default route, so every inbound leaves through the upstream.
 		out["outbounds"] = append(ups, map[string]any{"type": "direct", "tag": "direct"})
-		out["dns"] = map[string]any{"servers": []map[string]any{{"type": "local", "tag": "local"}}}
 		exit = "upstream"
 		out["route"] = ruBypassRoute(exit)
-		out["experimental"] = map[string]any{"cache_file": map[string]any{
-			"enabled": true, "path": filepath.Join(cmp.Or(settings.InstallDir, "/opt/sing-box"), "cache.db"),
-		}}
+		withRuleSets(out, settings)
 	}
 	var endpoints []map[string]any
 	if settings.Upstream == "" && settings.Egress != "" {
@@ -70,18 +67,11 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 	if len(endpoints) > 0 {
 		out["endpoints"] = endpoints
 	}
-	if settings.Upstream == "" {
-		route := map[string]any{}
-		if awg {
-			route["rules"] = []map[string]string{{"inbound": "amneziawg-in", "outbound": exit}}
-		}
-		if exit == "warp" {
-			// final, not only the AWG rule: no inbound may fall back to direct and show the node's own address.
-			route["final"] = exit
-		}
-		if len(route) > 0 {
-			out["route"] = route
-		}
+	if exit == "warp" {
+		out["route"] = warpRoute()
+		withRuleSets(out, settings)
+	} else if settings.Upstream == "" && awg {
+		out["route"] = map[string]any{"rules": []map[string]string{{"inbound": "amneziawg-in", "outbound": exit}}}
 	}
 
 	return json.MarshalIndent(out, "", "  ")
@@ -420,16 +410,42 @@ func upstreamOutbounds(setting string) ([]map[string]any, error) {
 
 // ruBypassRoute keeps a cascade entry node's Russian traffic local: blocked-in-RU goes to the upstream,
 // RU-only services, RU zones and RU subnets leave direct, everything else goes to the upstream.
-func ruBypassRoute(upstream string) map[string]any {
-	remote := func(tag, url string) map[string]any {
-		return map[string]any{"type": "remote", "tag": tag, "format": "binary", "url": url,
-			"download_detour": "direct", "update_interval": "24h"}
+// remoteRuleSet is a list sing-box fetches itself, direct, and refreshes daily.
+func remoteRuleSet(tag, url string) map[string]any {
+	return map[string]any{"type": "remote", "tag": tag, "format": "binary", "url": url,
+		"download_detour": "direct", "update_interval": "24h"}
+}
+
+const ruBlockedURL = "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-blocked-all.srs"
+
+// withRuleSets adds what remote rule sets need: a resolver for the download and a cache that keeps them across restarts.
+func withRuleSets(out map[string]any, settings config.Settings) {
+	out["dns"] = map[string]any{"servers": []map[string]any{{"type": "local", "tag": "local"}}}
+	out["experimental"] = map[string]any{"cache_file": map[string]any{
+		"enabled": true, "path": filepath.Join(cmp.Or(settings.InstallDir, "/opt/sing-box"), "cache.db"),
+	}}
+}
+
+// warpRoute sends sites blocked in Russia out direct: they are foreign and report nothing to RKN, and some refuse WARP.
+// Everything else, torrents included, leaves through WARP, so unknown hosts and abuse complaints never see the node's own address.
+func warpRoute() map[string]any {
+	return map[string]any{
+		"rule_set": []map[string]any{remoteRuleSet("ru-blocked", ruBlockedURL)},
+		"rules": []map[string]any{
+			{"action": "sniff"},
+			{"protocol": "bittorrent", "outbound": "warp"},
+			{"rule_set": "ru-blocked", "outbound": "direct"},
+		},
+		"final": "warp",
 	}
+}
+
+func ruBypassRoute(upstream string) map[string]any {
 	return map[string]any{
 		"rule_set": []map[string]any{
-			remote("ru-blocked", "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-blocked-all.srs"),
-			remote("ru-only", "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-only.srs"),
-			remote("geoip-ru", "https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/sing-box/rule-set-geoip/geoip-ru.srs"),
+			remoteRuleSet("ru-blocked", ruBlockedURL),
+			remoteRuleSet("ru-only", "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-only.srs"),
+			remoteRuleSet("geoip-ru", "https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/sing-box/rule-set-geoip/geoip-ru.srs"),
 		},
 		"rules": []map[string]any{
 			{"action": "sniff"},
