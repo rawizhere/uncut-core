@@ -108,7 +108,7 @@ sysctls, and swap. Host-level `ufw` and `fail2ban` live outside the container, h
   `geoip-ru` (runetfreedom) go direct, the rest goes upstream. sing-box downloads
   these rule sets itself and refreshes them every 24h (cached in `cache.db`); the image bakes
   copies into `/usr/share/uncut/rules`, which serve when no cached copy exists and the download fails.
-  Links sit in a sing-box `urltest` group (`1m` interval, `300ms` tolerance) probing
+  Links sit in a sing-box `urltest` group (`10m` interval, `300ms` tolerance) probing
   `https://www.gstatic.com/generate_204` so dead or degraded exits drop out automatically;
   a domain hy2 link becomes two members, IPv6 first, then IPv4.
 - Egress: `raw set-egress warp` registers a free Cloudflare WARP device and sends all client

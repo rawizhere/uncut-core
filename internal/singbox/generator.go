@@ -435,13 +435,13 @@ func UpstreamLinks(setting string) []string {
 	return links
 }
 
-// upstreamOutbounds puts every upstream link behind one urltest group so dead or slow exits drop out within a minute.
+// upstreamOutbounds puts every upstream link behind one urltest group so dead or slow exits drop out within 10 minutes.
 func upstreamOutbounds(setting string) ([]map[string]any, error) {
 	group := map[string]any{
 		"type":      "urltest",
 		"tag":       "upstream",
 		"url":       "https://www.gstatic.com/generate_204",
-		"interval":  "1m",
+		"interval":  "10m",
 		"tolerance": 300,
 	}
 	out := []map[string]any{group}
