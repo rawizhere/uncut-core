@@ -91,7 +91,7 @@ func checkDNS(ctx context.Context, settings config.Settings) []Check {
 	checks := []Check{}
 	// An AAAA is optional, but a wrong one sends v6-preferring clients somewhere that is not this node.
 	if v6, err := net.DefaultResolver.LookupIP(ctx, "ip6", domain); err == nil && len(v6) > 0 {
-		c := Check{Name: "dns aaaa", Detail: domain + " -> " + v6[0].String(), Fix: "point the AAAA record at this host's global IPv6 or remove it"}
+		c := Check{Name: "dns aaaa", Detail: domain + " -> " + v6[0].String()}
 		addrs, _ := net.InterfaceAddrs()
 		for _, a := range addrs {
 			if n, ok := a.(*net.IPNet); ok && n.IP.Equal(v6[0]) {
@@ -100,6 +100,7 @@ func checkDNS(ctx context.Context, settings config.Settings) []Check {
 		}
 		if !c.Pass {
 			c.Detail += " is not an address of this host"
+			c.Fix = "point the AAAA record at this host's global IPv6 or remove it"
 		}
 		checks = append(checks, c)
 	}
@@ -363,8 +364,7 @@ func checkSwap() Check {
 	return Check{Name: "swap", Pass: true, Detail: fmt.Sprintf("%d active swap partition(s)/file(s)", len(lines)-1)}
 }
 
-// checkEgress fetches Cloudflare's trace through the egress-probe inbound: a WARP that stopped answering
-// handshakes, or a dead upstream, still leaves every port and transport check green.
+// checkEgress verifies exit IP and a 64 KB transfer under 2s through egress-probe to catch dead WARP or 16 KB freezes.
 func checkEgress(ctx context.Context, settings config.Settings) Check {
 	via := "warp"
 	switch {
@@ -404,5 +404,24 @@ func checkEgress(ctx context.Context, settings config.Settings) Check {
 	case trace["ip"] == settings.IP:
 		return Check{Name: "egress " + via, Detail: detail + ", the node's own address", Fix: fix}
 	}
-	return Check{Name: "egress " + via, Pass: true, Detail: detail}
+	const probeBytes = 65536
+	start := time.Now()
+	pReq, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", probeBytes), nil)
+	if err != nil {
+		return Check{Name: "egress " + via, Detail: err.Error()}
+	}
+	pResp, err := client.Do(pReq)
+	if err != nil {
+		return Check{Name: "egress " + via, Detail: fmt.Sprintf("%s; 64KB probe failed: %v", detail, err), Fix: fix}
+	}
+	defer func() { _ = pResp.Body.Close() }()
+	n, err := io.Copy(io.Discard, io.LimitReader(pResp.Body, probeBytes))
+	elapsed := time.Since(start)
+	if err != nil || n < probeBytes {
+		return Check{Name: "egress " + via, Detail: fmt.Sprintf("%s; 64KB probe stalled at %d B in %dms", detail, n, elapsed.Milliseconds()), Fix: fix}
+	}
+	if elapsed > 2*time.Second {
+		return Check{Name: "egress " + via, Detail: fmt.Sprintf("%s; 64KB probe slow (%dms > 2000ms)", detail, elapsed.Milliseconds()), Fix: fix}
+	}
+	return Check{Name: "egress " + via, Pass: true, Detail: fmt.Sprintf("%s, 64KB in %dms", detail, elapsed.Milliseconds())}
 }

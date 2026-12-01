@@ -1,6 +1,7 @@
 package singbox_test
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/rawizhere/uncut-core/internal/config"
@@ -48,5 +49,41 @@ func TestUpstreamParsesIssuedLinks(t *testing.T) {
 		if o["type"] != tc.typ || o["server"] != "exit.example.com" || o["server_port"] != 443 || secret != tc.secret || !tc.check(o) {
 			t.Errorf("%s parsed wrong: %v", tc.link, o)
 		}
+	}
+}
+
+func TestGenerateConfigUpstream(t *testing.T) {
+	s := config.Settings{
+		Domain:    "entry.example.com",
+		Transport: transport.Generate(),
+		Upstream:  "hy2://pw@exit.example.com:443",
+	}
+	raw, err := singbox.GenerateConfig(s, nil)
+	if err != nil {
+		t.Fatalf("GenerateConfig: %v", err)
+	}
+	var cfg struct {
+		Outbounds []map[string]any `json:"outbounds"`
+		Route     map[string]any   `json:"route"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	var ups map[string]any
+	for _, o := range cfg.Outbounds {
+		if o["tag"] == "upstream" {
+			ups = o
+			break
+		}
+	}
+	if ups == nil {
+		t.Fatal("missing upstream outbound")
+	}
+	if ups["type"] != "urltest" || ups["url"] != "https://www.gstatic.com/generate_204" ||
+		ups["interval"] != "1m" || ups["tolerance"] != float64(300) {
+		t.Errorf("unexpected upstream outbound: %v", ups)
+	}
+	if cfg.Route["default_domain_resolver"] != "local" {
+		t.Errorf("default_domain_resolver = %v, want local", cfg.Route["default_domain_resolver"])
 	}
 }

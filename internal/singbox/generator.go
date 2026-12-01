@@ -435,11 +435,15 @@ func UpstreamLinks(setting string) []string {
 	return links
 }
 
-// upstreamOutbounds puts every upstream link behind one ordered "upstream" fallback group: links in priority
-// order, a domain hy2 link dialed over IPv6 first and IPv4 second (QUIC sticks to one address, so each family
-// is its own outbound). A member that fails to dial is skipped for a minute, then tried again first.
+// upstreamOutbounds puts every upstream link behind one urltest group so dead or slow exits drop out within a minute.
 func upstreamOutbounds(setting string) ([]map[string]any, error) {
-	group := map[string]any{"type": "fallback", "tag": "upstream"}
+	group := map[string]any{
+		"type":      "urltest",
+		"tag":       "upstream",
+		"url":       "https://www.gstatic.com/generate_204",
+		"interval":  "1m",
+		"tolerance": 300,
+	}
 	out := []map[string]any{group}
 	var tags []string
 	for i, link := range UpstreamLinks(setting) {
@@ -514,10 +518,10 @@ func warpRoute() map[string]any {
 	}
 }
 
-// ruBypassRoute keeps a cascade entry node's Russian traffic local: blocked-in-RU goes to the upstream,
-// RU-only services, RU zones and RU subnets leave direct, everything else goes to the upstream.
+// ruBypassRoute keeps a cascade entry node's Russian traffic local and sends blocked or foreign traffic upstream.
 func ruBypassRoute(upstream string) map[string]any {
 	return map[string]any{
+		"default_domain_resolver": "local",
 		"rule_set": []map[string]any{
 			remoteRuleSet("ru-blocked", ruBlockedURL),
 			remoteRuleSet("ru-only", "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-only.srs"),

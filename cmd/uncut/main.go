@@ -531,7 +531,10 @@ func infoCmd() *cobra.Command {
 			fmt.Printf("protocols:     %s\n", strings.Join(info.Protocols, ", "))
 			fmt.Printf("clients:       %d\n", info.Clients)
 			fmt.Printf("cert expires:  %s\n", info.CertExpires)
-			fmt.Printf("upstream:      %s\n", cmp.Or(info.Upstream, "direct"))
+			fmt.Printf("egress:        %s\n", cmp.Or(info.Egress, "direct"))
+			if info.Upstream != "" {
+				fmt.Printf("upstream:      %s\n", info.Upstream)
+			}
 			if !info.WebProxyEnabled {
 				fmt.Println("tg web proxy:  off (raw set-webproxy --on)")
 			} else if info.WebProxyURL != "" {
