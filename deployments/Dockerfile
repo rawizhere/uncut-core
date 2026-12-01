@@ -51,8 +51,8 @@ FROM golang:1.27-alpine AS singbox-builder
 
 RUN apk add --no-cache git ca-certificates
 
-ARG SINGBOX_EXT_VERSION=1.14.3-extended-2.7.3
-ARG SINGVMESS_EXT_VERSION=v0.2.9-extended-1.0.0
+ARG SINGBOX_EXT_VERSION=1.14.6-extended-2.7.4
+ARG SINGVMESS_EXT_VERSION=v0.2.9-extended-1.0.2
 ARG SINGBOX_MUXFIX_REV=muxfix.1
 
 COPY patches/sing-vmess-muxfix.patch /tmp/sing-vmess-muxfix.patch
