@@ -73,9 +73,9 @@ Then run these steps in order:
 
 `raw doctor` (`--json` for a machine-readable list) checks the daemon, configs,
 DNS (an optional AAAA must match the host's global IPv6), ports, certificate,
-transports, the Telegram bridge, the egress (WARP or upstream, fetched through the loopback
-socks inbound `egress-probe` on 127.0.0.1:2400), subscriptions, sysctls, and swap. Host-level
-`ufw` and `fail2ban` live outside the container, hence those last two checks.
+transports, the Telegram bridge, the egress (WARP or upstream: checks exit IP and downloads 64 KB
+under 2s through the loopback socks inbound `egress-probe` on 127.0.0.1:2400), subscriptions,
+sysctls, and swap. Host-level `ufw` and `fail2ban` live outside the container, hence those last two checks.
 
     # 4. Add clients and report URLs to the operator:
     docker exec uncut-node raw add <name>
@@ -108,9 +108,9 @@ socks inbound `egress-probe` on 127.0.0.1:2400), subscriptions, sysctls, and swa
   `geoip-ru` (runetfreedom) go direct, the rest goes upstream. sing-box downloads
   these rule sets itself and refreshes them every 24h (cached in `cache.db`); the image bakes
   copies into `/usr/share/uncut/rules`, which serve when no cached copy exists and the download fails.
-  Links sit in a sing-box `fallback` group in the given order; a domain hy2 link becomes
-  two members, IPv6 first, then IPv4. A member that fails to dial is skipped for 1m,
-  then retried first, so traffic returns to the preferred link once it recovers.
+  Links sit in a sing-box `urltest` group (`1m` interval, `300ms` tolerance) probing
+  `https://www.gstatic.com/generate_204` so dead or degraded exits drop out automatically;
+  a domain hy2 link becomes two members, IPv6 first, then IPv4.
 - Egress: `raw set-egress warp` registers a free Cloudflare WARP device and sends all client
   traffic out through it (wireguard endpoint `warp`, route `final`), so the node's own address
   never shows up as an exit; if WARP is down, that traffic does not leave at all. Sites in

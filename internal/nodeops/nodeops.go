@@ -70,7 +70,9 @@ type Info struct {
 	Protocols    []string `json:"protocols"`
 	Clients      int      `json:"clients"`
 	CertExpires  string   `json:"cert_expires"`
-	// Upstream lists the cascade exits' host:port in priority order; empty means traffic leaves direct.
+	// Egress reports how client traffic leaves: direct, warp, or upstream.
+	Egress string `json:"egress"`
+	// Upstream lists cascade exits as scheme://host:port without passwords.
 	Upstream string `json:"upstream"`
 	// WebProxyEnabled reports whether tproxy-server and mtproto-proxy are active.
 	WebProxyEnabled bool `json:"webproxy_enabled"`
@@ -423,6 +425,7 @@ func GetInfo(store *db.Store, opts setup.Options) (*Info, error) {
 		Protocols:           settings.Protocols,
 		Clients:             len(clients),
 		CertExpires:         certExpires,
+		Egress:              egressMode(settings),
 		Upstream:            upstreamHost(settings.Upstream),
 		WebProxyEnabled:     settings.WebProxyEnabled(),
 		BridgeURL:           bridgeURL,
@@ -694,13 +697,35 @@ func ImportBackup(ctx context.Context, store *db.Store, opts setup.Options, file
 	return setup.Reload(ctx)
 }
 
-// upstreamHost shows only host:port of each upstream, so raw info never prints the upstream passwords.
+func egressMode(s config.Settings) string {
+	switch {
+	case s.Upstream != "":
+		return "upstream"
+	case s.Egress != "":
+		return "warp"
+	default:
+		return "direct"
+	}
+}
+
+// upstreamHost lists scheme and host:port per upstream without passwords.
 func upstreamHost(setting string) string {
 	var hosts []string
 	for _, link := range singbox.UpstreamLinks(setting) {
-		if u, err := url.Parse(link); err == nil {
-			hosts = append(hosts, u.Host)
+		u, err := url.Parse(link)
+		if err != nil {
+			continue
 		}
+		kind := u.Scheme
+		if kind == "vless" {
+			q := u.Query()
+			if t := q.Get("type"); t != "" && t != "tcp" {
+				kind += "+" + t
+			} else if s := q.Get("security"); s != "" {
+				kind += "+" + s
+			}
+		}
+		hosts = append(hosts, kind+"://"+u.Host)
 	}
 	return strings.Join(hosts, ", ")
 }
