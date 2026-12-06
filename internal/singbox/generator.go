@@ -102,11 +102,14 @@ func warpEndpoint(setting string) (map[string]any, error) {
 		return nil, fmt.Errorf("parse egress: %w", err)
 	}
 	return map[string]any{
-		"type":        "wireguard",
-		"tag":         "warp",
-		"mtu":         1400,
-		"address":     a.Address,
-		"private_key": a.PrivateKey,
+		"type":                          "wireguard",
+		"tag":                           "warp",
+		"mtu":                           1400,
+		"workers":                       2,
+		"preallocated_buffers_per_pool": 128,
+		"disable_pauses":                true,
+		"address":                       a.Address,
+		"private_key":                   a.PrivateKey,
 		"peers": []map[string]any{{
 			// engage.cloudflareclient.com; an IP spares sing-box a domain resolver for the endpoint.
 			"address":                       "162.159.192.1",
@@ -195,7 +198,10 @@ func mtproxyInbound(settings config.Settings) map[string]any {
 			"secret": links.MTProtoFakeTLSSecret(settings.MTProtoRawSecret, settings.MTProtoTLSDomain),
 		}},
 		// Probes without the secret are relayed to the mask domain's real 443.
-		"domain_fronting_port": 443,
+		"domain_fronting_port":     443,
+		"auto_update":              true,
+		"tolerate_time_skewness":   "3s",
+		"throttle_max_connections": 1024,
 	}
 }
 

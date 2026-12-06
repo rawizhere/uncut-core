@@ -38,7 +38,7 @@ RUN CGO_ENABLED=0 GOOS=linux \
 
 # Build tproxy-server. Pinned to a commit: the bridge protocol it speaks is
 # only defined by its source, and an unreviewed upstream change would break clients with no error anywhere.
-ARG TPROXY_SERVER_COMMIT=52a5feb7fac38f68da5afef9cedd9b3bfc8473ca
+ARG TPROXY_SERVER_COMMIT=c8adb8b7c6b7fc46c12ae3acb68be9070c26a8e8
 RUN git clone https://github.com/telegramdesktop/tproxy-server.git /tmp/tproxy-server \
     && cd /tmp/tproxy-server \
     && git checkout "${TPROXY_SERVER_COMMIT}" \
