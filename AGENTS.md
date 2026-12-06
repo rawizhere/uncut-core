@@ -35,7 +35,7 @@ go test ./...
 sh -n deployments/*.sh
 ```
 
-The only unit test, `internal/singbox/upstream_test.go`, checks that issued links parse back as cascade upstreams.
+Unit tests live in `internal/singbox/` (`upstream_test.go`, `telegram_test.go`).
 
 ## Deploying a node on a server
 
@@ -108,14 +108,25 @@ sysctls, and swap. Host-level `ufw` and `fail2ban` live outside the container, h
     `https://www.gstatic.com/generate_204`). A domain `hy2://` link expands
     into IPv6 then IPv4 members. Russian traffic stays local: `ru-only`,
     `.ru`/`.рф`/`.su`, and `geoip-ru` (runetfreedom) go direct, while
-    `ru-blocked-all` (forkop-lists) and everything else go upstream.
-    `tproxy-server` and `mtproto-proxy` still dial Telegram direct. Clear with
-    `raw set-upstream --clear`.
+    `ru-blocked-all` (forkop-lists) and everything else go upstream. By
+    default, `tproxy-server` and `mtproto-proxy` still dial Telegram direct.
+    Clear with `raw set-upstream --clear`.
   - WARP egress: `raw set-egress warp` registers a free Cloudflare WARP device
     and routes client traffic out through it (wireguard endpoint `warp`, route
     `final`, fail-closed if WARP is down). Use it on cascade exit nodes.
     `ru-blocked-all` exits direct from the node, and BitTorrent stays on WARP.
     An active upstream overrides WARP egress. Clear with `raw set-egress --clear`.
+  - Telegram routing: `raw set-telegram-route --on` / `--off` (off by default).
+    On a cascade entry node, it pins Telegram CIDRs and domains to `upstream`
+    before RU rules, stops local `mtproto-proxy`, and forwards `tproxy-server`
+    through `sing-box` `webproxy-cascade` from `127.0.0.1:2397` through
+    `upstream` to `127.0.0.1:2398` on the exit node. On a WARP exit node, it
+    routes Telegram CIDRs, Telegram domains, and `127.0.0.1:2398` direct
+    instead of WARP. Every exit node in the cascade must keep Web Proxy on
+    (`mtproto-proxy` listening on `127.0.0.1:2398`) and accept the entry node's
+    32-hex `webproxy_secret` (same secret or added via
+    `raw set-webproxy-secrets <hex>...`, up to 15 extra; `--clear` removes
+    them).
   - Rule sets refresh every 24h via sing-box (`cache.db`). Fallback copies in
     `/usr/share/uncut/rules` serve when no cached copy exists and a download fails.
 - Client toggle: `raw disable <name>` and `raw enable <name>` (and TUI

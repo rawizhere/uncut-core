@@ -2,8 +2,10 @@ package config
 
 import (
 	"cmp"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"slices"
 	"strconv"
@@ -68,7 +70,7 @@ var Ports = LoopbackPorts{
 	WS: 10001, XHTTP: 10002, GRPC: 10003, Upgrade: 10004,
 	Reality: 8443, RealityProxyStrip: 18443,
 	HTTPSBackend: 8442, HTTPSFallback: 8440, H3Masq: 8441,
-	MTProtoBridge: 2398, MTProtoTLS: 2399, MTProtoProxyStrip: 12399,
+	MTProtoBridge: 2398, MTProtoTLS: 2399, MTProtoProxyStrip: 12399, MTProtoCascade: 2397,
 	DoH: 3053, EgressProbe: 2400,
 }
 
@@ -80,9 +82,9 @@ type LoopbackPorts struct {
 	HTTPSBackend, HTTPSFallback int
 	// H3Masq is the nginx loopback 404 that sing-box masquerades unauthenticated h3 probes to.
 	H3Masq int
-	// MTProtoBridge is the plain mtproto-proxy only tproxy reaches; MTProtoTLS the sing-box FakeTLS inbound; MTProtoProxyStrip strips proxy_protocol.
-	MTProtoBridge, MTProtoTLS, MTProtoProxyStrip int
-	DoH                                          int
+	// MTProtoBridge is the plain mtproto-proxy only tproxy reaches; MTProtoTLS the sing-box FakeTLS inbound; MTProtoProxyStrip strips proxy_protocol; MTProtoCascade is the sing-box direct inbound forwarding tproxy through upstream.
+	MTProtoBridge, MTProtoTLS, MTProtoProxyStrip, MTProtoCascade int
+	DoH                                                          int
 	// EgressProbe is the socks inbound raw doctor reaches the upstream or WARP through, past every routing rule.
 	EgressProbe int
 }
@@ -215,6 +217,10 @@ type Settings struct {
 	WebProxySecret string `json:"webproxy_secret,omitempty"`
 	// WebProxyDisabled turns off tproxy-server, mtproto-proxy, and the nginx /?bridge= route while preserving WebProxySecret.
 	WebProxyDisabled bool `json:"webproxy_disabled,omitempty"`
+	// WebProxyExtraSecrets holds additional 16-byte hex secrets accepted by mtproto-proxy (-S), e.g. from cascade entry nodes.
+	WebProxyExtraSecrets []string `json:"webproxy_extra_secrets,omitempty"`
+	// TelegramRoute toggles cascade-aware Telegram routing: on entry nodes, forces Telegram CIDRs/domains and Web Proxy through upstream; on WARP exit nodes, routes Telegram CIDRs/domains and cascaded webproxy direct (bypassing WARP).
+	TelegramRoute bool `json:"telegram_route,omitempty"`
 	// Upstream holds hy2:// links to other nodes, one per line, first preferred; set, client traffic leaves through them (cascade).
 	Upstream string `json:"upstream,omitempty"`
 	// Egress holds a WARPAccount as JSON; set and no Upstream, client traffic exits through Cloudflare WARP, never the node's own address.
@@ -251,9 +257,50 @@ func (s Settings) ExternalTLSPort() int {
 	return DefaultTLSPort
 }
 
-// WebProxyEnabled reports whether the Telegram Web Proxy bridge (tproxy-server + mtproto-proxy) is enabled.
+// WebProxyEnabled reports whether the Telegram Web Proxy bridge (tproxy-server) is enabled.
 func (s Settings) WebProxyEnabled() bool {
 	return !s.WebProxyDisabled
+}
+
+// WebProxyCascaded reports whether tproxy-server forwards MTProto streams through sing-box upstream instead of a local mtproto-proxy.
+func (s Settings) WebProxyCascaded() bool {
+	return s.WebProxyEnabled() && s.TelegramRoute && s.Upstream != ""
+}
+
+// LocalMTProtoEnabled reports whether the local mtproto-proxy daemon should run.
+func (s Settings) LocalMTProtoEnabled() bool {
+	return s.WebProxyEnabled() && !s.WebProxyCascaded()
+}
+
+// WebProxyBackend returns the loopback host:port tproxy-server dials for MTProto.
+func (s Settings) WebProxyBackend() string {
+	port := Ports.MTProtoBridge
+	if s.WebProxyCascaded() {
+		port = Ports.MTProtoCascade
+	}
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+}
+
+// CleanWebProxySecrets validates and deduplicates 16-byte (32 hex char) MTProto secrets; mtproto-proxy accepts at most 16 total (1 own + 15 extra).
+func CleanWebProxySecrets(raw []string) ([]string, error) {
+	out := make([]string, 0, len(raw))
+	for _, s := range raw {
+		s = strings.ToLower(strings.TrimSpace(s))
+		if s == "" {
+			continue
+		}
+		b, err := hex.DecodeString(s)
+		if err != nil || len(b) != 16 {
+			return nil, fmt.Errorf("secret %q must be 32 hex characters (16 bytes)", s)
+		}
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	if len(out) > 15 {
+		return nil, fmt.Errorf("at most 15 extra secrets are supported (mtproto-proxy limit is 16 including the node's own)")
+	}
+	return out, nil
 }
 
 // HTTPSHost returns Domain or Domain:port when a non-default external TLS port is set.

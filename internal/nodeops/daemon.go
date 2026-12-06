@@ -24,17 +24,24 @@ import (
 	"github.com/rawizhere/uncut-core/internal/updater"
 )
 
-// mtprotoSpec builds the plain mtproto-proxy behind tproxy; only the bridge reaches it, so it takes only the webproxy secret.
+// mtprotoSpec builds the plain mtproto-proxy behind tproxy; only the bridge (or cascaded entry nodes) reaches it.
 func mtprotoSpec(settings *config.Settings, logsDir string) supervisor.ProcessSpec {
 	args := []string{
 		"-u", "nobody",
 		"-p", "8888",
 		"-H", strconv.Itoa(config.Ports.MTProtoBridge),
 		"-S", settings.WebProxySecret,
+	}
+	for _, extra := range settings.WebProxyExtraSecrets {
+		if extra != "" && !strings.EqualFold(extra, settings.WebProxySecret) {
+			args = append(args, "-S", extra)
+		}
+	}
+	args = append(args,
 		"--aes-pwd", "/etc/mtproxy/proxy-secret",
 		"-M", "1",
 		"-C", "4096",
-	}
+	)
 	if settings.IP != "" {
 		args = append(args, "--nat-info", fmt.Sprintf("127.0.0.1:%s", settings.IP))
 	}
@@ -90,8 +97,10 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 		Args:    []string{"-g", "daemon off;"},
 	})
 	// The FakeTLS branch is sing-box's mtproxy inbound, applied by the sing-box reload; these two only serve the Telegram web proxy bridge.
-	if settings.WebProxyEnabled() {
+	if settings.LocalMTProtoEnabled() {
 		sup.AddProcess(mtprotoSpec(&settings, logsDir))
+	}
+	if settings.WebProxyEnabled() {
 		sup.AddProcess(tproxySpec(opts, logsDir))
 	}
 	// CoreDNS serves the private DoH endpoint on loopback; nginx is the only client, so the endpoint adds no port on the node's face.
@@ -117,15 +126,19 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 		if sup.Respec(singboxSpec(&s, opts, logsDir)) && !slices.Contains(restart, "sing-box") {
 			restart = append(restart, "sing-box")
 		}
+		if s.LocalMTProtoEnabled() {
+			if sup.EnsureProcess(mtprotoSpec(&s, logsDir)) && !slices.Contains(restart, "mtproto-proxy") {
+				restart = append(restart, "mtproto-proxy")
+			}
+		} else {
+			sup.RemoveProcess("mtproto-proxy")
+		}
 		if s.WebProxyEnabled() {
-			for _, spec := range []supervisor.ProcessSpec{mtprotoSpec(&s, logsDir), tproxySpec(opts, logsDir)} {
-				if sup.EnsureProcess(spec) && !slices.Contains(restart, spec.Name) {
-					restart = append(restart, spec.Name)
-				}
+			if sup.EnsureProcess(tproxySpec(opts, logsDir)) && !slices.Contains(restart, "tproxy-server") {
+				restart = append(restart, "tproxy-server")
 			}
 		} else {
 			sup.RemoveProcess("tproxy-server")
-			sup.RemoveProcess("mtproto-proxy")
 		}
 		for _, name := range restart {
 			if err := sup.RestartProcess(name); err != nil {
@@ -150,7 +163,7 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 				slog.Warn("Telegram bridge self-check failed", "error", err)
 				return
 			}
-			if err := tproxy.CheckBackend(ctx, ""); err != nil {
+			if err := tproxy.CheckBackend(ctx, settings.WebProxyBackend()); err != nil {
 				slog.Warn("Telegram bridge serves its page but the backend is down", "error", err)
 				return
 			}
