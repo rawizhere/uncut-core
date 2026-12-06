@@ -167,6 +167,13 @@ func Load(store *db.Store, opts Options) (config.Settings, error) {
 		AmneziaWGPrivKey:     get(store, "awg_private_key"),
 		AmneziaWGPubKey:      get(store, "awg_public_key"),
 		AmneziaWGHeaderKey:   get(store, "awg_header_protection_key"),
+		LogLevel:             cmp.Or(os.Getenv("SINGBOX_LOG_LEVEL"), "warn"),
+	}
+	if raw := get(store, "awg_obfs"); raw != "" {
+		var obfs config.AWGObfs
+		if err := json.Unmarshal([]byte(raw), &obfs); err == nil {
+			settings.AmneziaWGObfs = &obfs
+		}
 	}
 	if p, err := strconv.Atoi(get(store, "awg_port")); err == nil {
 		settings.AWGPort = p

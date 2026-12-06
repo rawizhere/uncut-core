@@ -165,6 +165,20 @@ var serverTemplate = template.Must(template.New("uncut").Parse(`{{if .XHTTP}}ups
     keepalive_timeout 360s;
 }
 
+{{end}}upstream doh_backend {
+    server 127.0.0.1:{{.Ports.DoH}};
+    keepalive 16;
+    keepalive_requests 10000;
+    keepalive_timeout 120s;
+}
+
+{{if .WebProxy}}upstream tproxy_backend {
+    server 127.0.0.1:{{.TelegramPort}};
+    keepalive 32;
+    keepalive_requests 10000;
+    keepalive_timeout 120s;
+}
+
 {{end}}map $http_upgrade $connection_upgrade {
     default upgrade;
     ''      close;
@@ -180,6 +194,8 @@ server {
     listen [::]:80 default_server;
     server_name _;
     server_tokens off;
+    access_log off;
+    error_log {{.LogDir}}/error.log warn;
     return 301 https://$host$request_uri;
 }
 
@@ -188,6 +204,8 @@ server {
     listen [::]:80;
     server_name {{.Domain}};
     server_tokens off;
+    access_log off;
+    error_log {{.LogDir}}/error.log warn;
 
     location ^~ /.well-known/acme-challenge/ {
         root {{.WebRoot}};
@@ -203,6 +221,8 @@ server {
     # Hysteria2 masquerade backend: sing-box forwards unauthenticated h3 probes here; headers and stock 404 match the TCP side.
     listen 127.0.0.1:{{.Ports.H3Masq}};
     server_tokens off;
+    access_log off;
+    error_log {{.LogDir}}/error.log warn;
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
     add_header X-Content-Type-Options "nosniff" always;
 
@@ -216,6 +236,8 @@ server {
     listen 127.0.0.1:{{.Ports.HTTPSFallback}} ssl default_server;
     server_name _;
     server_tokens off;
+    access_log off;
+    error_log {{.LogDir}}/error.log warn;
     ssl_reject_handshake on;
     # The default server's SSL context answers the ClientHello before SNI switches it, so the group list must be pinned here too.
     ssl_ecdh_curve X25519:prime256v1;
@@ -230,6 +252,7 @@ server {
     http2 on;
     http2_max_concurrent_streams 256;
     keepalive_timeout 300s;
+    keepalive_requests 100000;
     server_name {{.Domain}};
     server_tokens off;
 
@@ -257,22 +280,35 @@ server {
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
     proxy_http_version 1.1;
-    proxy_buffers 8 64k;
-    proxy_buffer_size 128k;
-    client_body_buffer_size 512k;
+    proxy_buffers 4 16k;
+    proxy_buffer_size 16k;
+    client_body_buffer_size 64k;
     client_max_body_size 1m;
 
+    error_page 400 403 404 405 500 502 503 504 =404 /_404;
+
+    location = /_404 {
+        internal;
+        return 404;
+    }
+
     location ~ "{{.SubLocation}}" {
+        access_log off;
         limit_req zone={{.SubsZone}} burst=20 nodelay;
         alias {{.SubsDir}}/$1;
         default_type "application/octet-stream";
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+        add_header X-Content-Type-Options "nosniff" always;
         add_header Content-Disposition "inline";
         add_header Cache-Control "private, no-cache, no-store, must-revalidate" always;
     }
 
     location = {{.DoHPath}} {
+        access_log off;
         limit_req zone={{.SubsZone}} burst=20 nodelay;
-        proxy_pass http://127.0.0.1:{{.Ports.DoH}}/dns-query;
+        proxy_pass http://doh_backend/dns-query;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_buffering off;
     }
 
@@ -328,8 +364,8 @@ server {
 {{end}}{{if .GRPC}}    location /{{.GRPCService}}/ {
         grpc_pass grpc://127.0.0.1:{{.Ports.GRPC}};
         client_max_body_size 0;
-        client_body_buffer_size 512k;
-        grpc_buffer_size 512k;
+        client_body_buffer_size 64k;
+        grpc_buffer_size 64k;
         grpc_read_timeout 1h;
         grpc_send_timeout 1h;
         grpc_set_header Host $host;
@@ -338,8 +374,9 @@ server {
     }
 
 {{end}}{{if .WebProxy}}    location /api/v1/ {
-        proxy_pass http://127.0.0.1:{{.TelegramPort}};
-        # tproxy's own error page must not stand out from any other miss.
+        access_log off;
+        proxy_pass http://tproxy_backend;
+        # tproxy's own error page must not stand out from any other miss; error_page maps it to stock 404.
         proxy_intercept_errors on;
         proxy_http_version 1.1;
         proxy_buffering off;
@@ -360,10 +397,11 @@ server {
         # proxy_set_header at location level only; bridge if-block inherits them: Host pins tproxy, X-Forwarded-For stays single-address.
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Connection "";
         if ($arg_bridge != "") {
             # The query carries the bridge capability; a log line would leak it.
             access_log off;
-            proxy_pass http://127.0.0.1:{{.TelegramPort}};
+            proxy_pass http://tproxy_backend;
             break;
         }
         return 404;

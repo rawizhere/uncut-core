@@ -230,9 +230,12 @@ type Settings struct {
 	// MTProtoTLSDomain is the optional third-party domain for the FakeTLS branch. Empty means the branch is off.
 	MTProtoTLSDomain string `json:"mtproto_tls_domain,omitempty"`
 	// AmneziaWG server keys: the tunnel curve25519 pair and the 3.x header protection key.
-	AmneziaWGPrivKey   string `json:"awg_priv_key,omitempty"`
-	AmneziaWGPubKey    string `json:"awg_pub_key,omitempty"`
-	AmneziaWGHeaderKey string `json:"awg_header_key,omitempty"`
+	AmneziaWGPrivKey   string   `json:"awg_priv_key,omitempty"`
+	AmneziaWGPubKey    string   `json:"awg_pub_key,omitempty"`
+	AmneziaWGHeaderKey string   `json:"awg_header_key,omitempty"`
+	AmneziaWGObfs      *AWGObfs `json:"awg_obfs,omitempty"`
+	// LogLevel controls sing-box log verbosity (default "warn").
+	LogLevel string `json:"log_level,omitempty"`
 	// AWGPort is the stored awg_port setting; 0 means the default listen port.
 	AWGPort int `json:"awg_port,omitempty"`
 	// TLSPort is the external TCP port clients connect to; 0 or 443 means the default 443.
@@ -268,8 +271,21 @@ func (s Settings) WebProxyCascaded() bool {
 }
 
 // LocalMTProtoEnabled reports whether the local mtproto-proxy daemon should run.
+// Exit nodes with WebProxyExtraSecrets keep mtproto-proxy running even when tproxy-server (WebProxy) is off.
 func (s Settings) LocalMTProtoEnabled() bool {
-	return s.WebProxyEnabled() && !s.WebProxyCascaded()
+	return !s.WebProxyCascaded() && (s.WebProxyEnabled() || len(s.WebProxyExtraSecrets) > 0)
+}
+
+// AWGObfsParams returns the node's stored AmneziaWG obfuscation parameters or the package defaults.
+func (s Settings) AWGObfsParams() AWGObfs {
+	if s.AmneziaWGObfs != nil && s.AmneziaWGObfs.H1 > 0 {
+		return *s.AmneziaWGObfs
+	}
+	return AWGObfs{
+		Jc: AmneziaWGJc, Jmin: AmneziaWGJmin, Jmax: AmneziaWGJmax,
+		S1: AmneziaWGS1, S2: AmneziaWGS2, S3: AmneziaWGS3, S4: AmneziaWGS4,
+		H1: AmneziaWGH1, H2: AmneziaWGH2, H3: AmneziaWGH3, H4: AmneziaWGH4,
+	}
 }
 
 // WebProxyBackend returns the loopback host:port tproxy-server dials for MTProto.
@@ -401,8 +417,9 @@ const (
 	DefaultAmneziaWGPort = 45820
 	AmneziaWGServerAddr  = "10.8.0.1/24"
 	AmneziaWGMTU         = 1280
-	// AmneziaWG 3.1 obfuscation set, fixed fleet-wide so every issued link matches the server; all s* values stay >= 12.
-	AmneziaWGPadding = "16-128"
+	// AmneziaWG 3.1 default obfuscation fallback; new nodes generate per-node randomized AWGObfs in SQLite.
+	// Padding capped at 0-32 so 1280 MTU + WG/IPv6 + S4 + padding stays under 1424 bytes (no Ethernet/PPPoE/LTE fragmentation).
+	AmneziaWGPadding = "0-32"
 	AmneziaWGS1      = 56
 	AmneziaWGS2      = 48
 	AmneziaWGS3      = 32
@@ -415,6 +432,21 @@ const (
 	AmneziaWGJmin    = 40
 	AmneziaWGJmax    = 70
 )
+
+// AWGObfs holds per-node randomized AmneziaWG obfuscation parameters.
+type AWGObfs struct {
+	Jc   int `json:"jc"`
+	Jmin int `json:"jmin"`
+	Jmax int `json:"jmax"`
+	S1   int `json:"s1"`
+	S2   int `json:"s2"`
+	S3   int `json:"s3"`
+	S4   int `json:"s4"`
+	H1   int `json:"h1"`
+	H2   int `json:"h2"`
+	H3   int `json:"h3"`
+	H4   int `json:"h4"`
+}
 
 // WARPAccount is a registered Cloudflare WARP device: the WireGuard keys and tunnel addresses.
 type WARPAccount struct {

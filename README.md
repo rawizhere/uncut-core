@@ -170,7 +170,7 @@ links never share a key. `raw info` prints both links.
 - **Cascade entry.** `raw set-upstream '<link>' ...` forwards client traffic
   from all sing-box inbounds, including AmneziaWG and MTProto FakeTLS, through
   one or more `hy2://` or `vless://` links from other nodes. Links sit in a
-  sing-box `urltest` group (`10m` interval, `300ms` tolerance), so dead or
+  sing-box `urltest` group (`2m` interval, `100ms` tolerance), so dead or
   degraded exits drop out automatically. A domain `hy2://` link expands into
   IPv6 and IPv4 members. Russian traffic stays local: `ru-only`,
   `.ru`/`.рф`/`.su`, and `geoip-ru` go direct, while `ru-blocked-all` and
@@ -191,11 +191,11 @@ links never share a key. `raw info` prints both links.
   `127.0.0.1:2397` to `127.0.0.1:2398` on the exit node. On a WARP exit node,
   it routes Telegram CIDRs, Telegram domains, and cascaded webproxy traffic
   (`127.0.0.1:2398`) direct instead of through WARP. Every exit node in the
-  cascade needs Web Proxy enabled (`mtproto-proxy` on `127.0.0.1:2398`) and the
-  entry node's 32-hex `webproxy_secret` registered via
-  `raw set-webproxy-secrets <hex>...` (up to 15 extra secrets, unless both
-  nodes already share the same secret). Run `raw set-telegram-route --off` to
-  revert to default routing and local `mtproto-proxy`.
+  cascade needs the entry node's 32-hex `webproxy_secret` registered via
+  `raw set-webproxy-secrets <hex>...` (up to 15 extra secrets, keeping
+  `mtproto-proxy` on `127.0.0.1:2398` even when `raw set-webproxy --off`
+  disables `tproxy-server` and `/api/v1/`). Run `raw set-telegram-route --off`
+  to revert to default routing and local `mtproto-proxy`.
 
 sing-box refreshes the routing rule sets every 24 hours and caches them in
 `cache.db`. The image includes fallback copies in `/usr/share/uncut/rules` for

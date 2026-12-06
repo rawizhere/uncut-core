@@ -3,8 +3,10 @@ package core
 import (
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math/big"
 
 	"github.com/rawizhere/uncut-core/internal/config"
 	"github.com/rawizhere/uncut-core/internal/db"
@@ -43,26 +45,81 @@ func RandomAWGSecret() string {
 	return base64.StdEncoding.EncodeToString(b)
 }
 
-// EnsureAWGServerKeys generates the AmneziaWG server pair and header protection key once.
+func randIntRange(minVal, maxVal int) int {
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(maxVal-minVal+1)))
+	if err != nil {
+		return minVal
+	}
+	return minVal + int(n.Int64())
+}
+
+// RandomAWGObfs generates per-node randomized AmneziaWG obfuscation parameters avoiding default WireGuard H1..H4 (1..4).
+func RandomAWGObfs() config.AWGObfs {
+	s1 := randIntRange(15, 64)
+	s2 := randIntRange(15, 64)
+	for s1+56 == s2 {
+		s2 = randIntRange(15, 64)
+	}
+	h := make([]int, 0, 4)
+	for len(h) < 4 {
+		v := randIntRange(100000, 2147483647)
+		dup := false
+		for _, existing := range h {
+			if existing == v {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			h = append(h, v)
+		}
+	}
+	jmin := randIntRange(30, 50)
+	jmax := randIntRange(jmin+20, 90)
+	return config.AWGObfs{
+		Jc:   randIntRange(3, 6),
+		Jmin: jmin,
+		Jmax: jmax,
+		S1:   s1,
+		S2:   s2,
+		S3:   randIntRange(15, 64),
+		S4:   randIntRange(15, 32),
+		H1:   h[0],
+		H2:   h[1],
+		H3:   h[2],
+		H4:   h[3],
+	}
+}
+
+// EnsureAWGServerKeys generates the AmneziaWG server pair, header protection key, and per-node obfuscation parameters once.
 func EnsureAWGServerKeys(store *db.Store) error {
 	priv, _ := store.GetSetting("awg_private_key")
 	pub, _ := store.GetSetting("awg_public_key")
 	header, _ := store.GetSetting("awg_header_protection_key")
-	if priv != "" && pub != "" && header != "" {
+	obfsRaw, _ := store.GetSetting("awg_obfs")
+
+	updates := map[string]string{}
+	if priv == "" || pub == "" || header == "" {
+		var err error
+		priv, pub, err = randomWGKeyPair()
+		if err != nil {
+			return err
+		}
+		updates["awg_private_key"] = priv
+		updates["awg_public_key"] = pub
+		updates["awg_header_protection_key"] = RandomAWGSecret()
+	}
+	if obfsRaw == "" {
+		b, _ := json.Marshal(RandomAWGObfs())
+		updates["awg_obfs"] = string(b)
+	}
+	if len(updates) == 0 {
 		return nil
 	}
-	priv, pub, err := randomWGKeyPair()
-	if err != nil {
-		return err
-	}
-	if err := store.SetSettings(map[string]string{
-		"awg_private_key":           priv,
-		"awg_public_key":            pub,
-		"awg_header_protection_key": RandomAWGSecret(),
-	}); err != nil {
+	if err := store.SetSettings(updates); err != nil {
 		return fmt.Errorf("save amneziawg server keys: %w", err)
 	}
-	slog.Info("Generated AmneziaWG server key pair")
+	slog.Info("Generated AmneziaWG server parameters")
 	return nil
 }
 

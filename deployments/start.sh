@@ -11,4 +11,5 @@ if [ -f /etc/logrotate.d/uncut-nginx ]; then
     cron || true
 fi
 
+export GOMEMLIMIT="${GOMEMLIMIT:-48MiB}"
 exec /usr/local/bin/raw --data-dir=/opt/uncut/data --install-dir=/opt/sing-box "$@"
