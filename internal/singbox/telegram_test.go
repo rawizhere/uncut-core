@@ -212,3 +212,16 @@ func TestCleanWebProxySecrets(t *testing.T) {
 		t.Fatal("expected error for short secret")
 	}
 }
+
+func TestExitNodeBackendOnlyMTProto(t *testing.T) {
+	s := config.Settings{
+		WebProxyDisabled:     true,
+		WebProxyExtraSecrets: []string{"0123456789abcdef0123456789abcdef"},
+	}
+	if s.WebProxyEnabled() {
+		t.Fatal("expected WebProxyEnabled false when WebProxyDisabled is true")
+	}
+	if !s.LocalMTProtoEnabled() {
+		t.Fatal("expected LocalMTProtoEnabled true on exit node with WebProxyExtraSecrets")
+	}
+}

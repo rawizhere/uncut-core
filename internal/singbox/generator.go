@@ -2,6 +2,7 @@ package singbox
 
 import (
 	"cmp"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -45,7 +46,7 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 	}
 
 	out := map[string]any{
-		"log":       map[string]any{"level": "info", "timestamp": true},
+		"log":       map[string]any{"level": cmp.Or(settings.LogLevel, "warn"), "timestamp": true},
 		"inbounds":  inbounds,
 		"outbounds": []map[string]any{{"type": "direct", "tag": "direct"}},
 	}
@@ -59,7 +60,7 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 		out["outbounds"] = append(ups, map[string]any{"type": "direct", "tag": "direct"})
 		exit = "upstream"
 		out["route"] = ruBypassRoute(exit, settings.TelegramRoute, settings.WebProxyCascaded())
-		withRuleSets(out, settings)
+		withRuleSets(out, settings, exit)
 	}
 	var endpoints []map[string]any
 	if settings.Upstream == "" && settings.Egress != "" {
@@ -79,7 +80,7 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 	}
 	if exit == "warp" {
 		out["route"] = warpRoute(settings.TelegramRoute)
-		withRuleSets(out, settings)
+		withRuleSets(out, settings, exit)
 	}
 	if exit != "direct" {
 		out["inbounds"] = append(inbounds, map[string]any{
@@ -103,7 +104,7 @@ func warpEndpoint(setting string) (map[string]any, error) {
 	return map[string]any{
 		"type":        "wireguard",
 		"tag":         "warp",
-		"mtu":         1280,
+		"mtu":         1400,
 		"address":     a.Address,
 		"private_key": a.PrivateKey,
 		"peers": []map[string]any{{
@@ -142,6 +143,7 @@ func amneziaWGEndpoint(settings config.Settings, clients []config.Client) map[st
 		})
 	}
 
+	obfs := settings.AWGObfsParams()
 	return map[string]any{
 		"type":        "wireguard",
 		"tag":         "amneziawg-in",
@@ -153,17 +155,17 @@ func amneziaWGEndpoint(settings config.Settings, clients []config.Client) map[st
 		"amnezia": map[string]any{
 			"header_protection_key":    settings.AmneziaWGHeaderKey,
 			"content_padding_addition": config.AmneziaWGPadding,
-			"jc":                       config.AmneziaWGJc,
-			"jmin":                     config.AmneziaWGJmin,
-			"jmax":                     config.AmneziaWGJmax,
-			"s1":                       config.AmneziaWGS1,
-			"s2":                       config.AmneziaWGS2,
-			"s3":                       config.AmneziaWGS3,
-			"s4":                       config.AmneziaWGS4,
-			"h1":                       config.AmneziaWGH1,
-			"h2":                       config.AmneziaWGH2,
-			"h3":                       config.AmneziaWGH3,
-			"h4":                       config.AmneziaWGH4,
+			"jc":                       obfs.Jc,
+			"jmin":                     obfs.Jmin,
+			"jmax":                     obfs.Jmax,
+			"s1":                       obfs.S1,
+			"s2":                       obfs.S2,
+			"s3":                       obfs.S3,
+			"s4":                       obfs.S4,
+			"h1":                       obfs.H1,
+			"h2":                       obfs.H2,
+			"h3":                       obfs.H3,
+			"h4":                       obfs.H4,
 		},
 	}
 }
@@ -234,7 +236,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 				"path": settings.Transport.XHTTPPath(),
 				// packet-up survives the nginx hop; stream-up stalls behind an h1 proxy.
 				"mode":                    "packet-up",
-				"x_padding_bytes":         "100-1000",
+				"x_padding_bytes":         "137-943",
 				"no_sse_header":           true,
 				"sc_max_each_post_bytes":  1000000,
 				"sc_max_buffered_posts":   30,
@@ -420,8 +422,39 @@ func vlessUpstream(u *url.URL) (map[string]any, error) {
 	switch q.Get("type") {
 	case "", "tcp":
 	case "xhttp":
-		out["transport"] = map[string]any{"type": "xhttp", "path": q.Get("path"), "host": q.Get("host"),
-			"mode": cmp.Or(q.Get("mode"), "packet-up"), "x_padding_bytes": "100-1000"}
+		tr := map[string]any{
+			"type":            "xhttp",
+			"path":            q.Get("path"),
+			"host":            q.Get("host"),
+			"mode":            cmp.Or(q.Get("mode"), "packet-up"),
+			"x_padding_bytes": "137-943",
+		}
+		if rawExtra := q.Get("extra"); rawExtra != "" {
+			if decoded, err := base64.RawURLEncoding.DecodeString(rawExtra); err == nil {
+				var extra struct {
+					XPaddingBytes string         `json:"xPaddingBytes"`
+					XMux          map[string]any `json:"xmux"`
+				}
+				if json.Unmarshal(decoded, &extra) == nil {
+					if extra.XPaddingBytes != "" {
+						tr["x_padding_bytes"] = extra.XPaddingBytes
+					}
+					if len(extra.XMux) > 0 {
+						xmux := map[string]any{}
+						if v, ok := extra.XMux["maxConcurrency"]; ok {
+							xmux["max_concurrency"] = v
+						}
+						if v, ok := extra.XMux["hMaxReusableSecs"]; ok {
+							xmux["h_max_reusable_secs"] = v
+						}
+						if len(xmux) > 0 {
+							tr["xmux"] = xmux
+						}
+					}
+				}
+			}
+		}
+		out["transport"] = tr
 	case "ws":
 		out["transport"] = map[string]any{"type": "ws", "path": q.Get("path"), "headers": map[string]any{"Host": cmp.Or(q.Get("host"), u.Hostname())}}
 	case "httpupgrade":
@@ -445,14 +478,14 @@ func UpstreamLinks(setting string) []string {
 	return links
 }
 
-// upstreamOutbounds puts every upstream link behind one urltest group so dead or slow exits drop out within 10 minutes.
+// upstreamOutbounds puts every upstream link behind one urltest group so dead or slow exits drop out within 2 minutes.
 func upstreamOutbounds(setting string) ([]map[string]any, error) {
 	group := map[string]any{
 		"type":      "urltest",
 		"tag":       "upstream",
 		"url":       "https://www.gstatic.com/generate_204",
-		"interval":  "10m",
-		"tolerance": 300,
+		"interval":  "2m",
+		"tolerance": 100,
 	}
 	out := []map[string]any{group}
 	var tags []string
@@ -506,9 +539,23 @@ func fileExists(p string) bool {
 
 const ruBlockedURL = "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-blocked-all.srs"
 
-// withRuleSets adds what remote rule sets need: a resolver for the download and a cache that keeps them across restarts.
-func withRuleSets(out map[string]any, settings config.Settings) {
-	out["dns"] = map[string]any{"servers": []map[string]any{{"type": "local", "tag": "local"}}}
+// withRuleSets adds DoH DNS over the active exit (keeping local for RU domains and bootstrap) and cache.db across restarts.
+func withRuleSets(out map[string]any, settings config.Settings, exit string) {
+	dnsCfg := map[string]any{
+		"servers": []map[string]any{
+			{"type": "https", "tag": "doh", "server": "1.1.1.1", "detour": exit},
+			{"type": "local", "tag": "local"},
+		},
+		"final":             "doh",
+		"independent_cache": true,
+	}
+	if exit == "upstream" {
+		dnsCfg["rules"] = []map[string]any{
+			{"domain_suffix": []string{"ru", "xn--p1ai", "su"}, "server": "local"},
+			{"rule_set": "ru-only", "server": "local"},
+		}
+	}
+	out["dns"] = dnsCfg
 	out["experimental"] = map[string]any{"cache_file": map[string]any{
 		"enabled": true, "path": filepath.Join(cmp.Or(settings.InstallDir, "/opt/sing-box"), "cache.db"),
 	}}
@@ -566,21 +613,22 @@ func warpRoute(telegramRoute bool) map[string]any {
 	}
 	rules = append(rules, map[string]any{"rule_set": "ru-blocked", "outbound": "direct"})
 	return map[string]any{
-		"rule_set": []map[string]any{remoteRuleSet("ru-blocked", ruBlockedURL)},
-		"rules":    rules,
-		"final":    "warp",
+		"default_domain_resolver": "doh",
+		"rule_set":                []map[string]any{remoteRuleSet("ru-blocked", ruBlockedURL)},
+		"rules":                   rules,
+		"final":                   "warp",
 	}
 }
 
 // ruBypassRoute keeps a cascade entry node's Russian traffic local and sends blocked or foreign traffic upstream.
 // When telegramRoute is enabled, Telegram CIDRs/domains and cascaded webproxy traffic are pinned to upstream before RU rules.
 func ruBypassRoute(upstream string, telegramRoute, webproxyCascaded bool) map[string]any {
-	rules := []map[string]any{
-		{"action": "sniff"},
-	}
+	var rules []map[string]any
 	if webproxyCascaded {
+		// Bypass sniff for opaque MTProto streams from local tproxy-server.
 		rules = append(rules, map[string]any{"inbound": "webproxy-cascade", "outbound": upstream})
 	}
+	rules = append(rules, map[string]any{"action": "sniff"})
 	if telegramRoute {
 		rules = append(rules,
 			map[string]any{"ip_cidr": telegramCIDRs, "outbound": upstream},
@@ -589,11 +637,11 @@ func ruBypassRoute(upstream string, telegramRoute, webproxyCascaded bool) map[st
 	}
 	rules = append(rules,
 		map[string]any{"rule_set": "ru-blocked", "outbound": upstream},
-		map[string]any{"rule_set": []string{"ru-only", "geoip-ru"}, "outbound": "direct"},
 		map[string]any{"domain_suffix": []string{"ru", "xn--p1ai", "su"}, "outbound": "direct"},
+		map[string]any{"rule_set": []string{"ru-only", "geoip-ru"}, "outbound": "direct"},
 	)
 	return map[string]any{
-		"default_domain_resolver": "local",
+		"default_domain_resolver": "doh",
 		"rule_set": []map[string]any{
 			remoteRuleSet("ru-blocked", ruBlockedURL),
 			remoteRuleSet("ru-only", "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-only.srs"),

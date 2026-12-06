@@ -89,7 +89,7 @@ func xhttpExtra() string {
 			"maxConcurrency":   "8-16",
 			"hMaxReusableSecs": "180-600",
 		},
-		"xPaddingBytes": "100-1000",
+		"xPaddingBytes": "137-943",
 	})
 	return base64.RawURLEncoding.EncodeToString(extra)
 }
@@ -134,10 +134,11 @@ func GenerateAmneziaWGLink(client config.Client, s config.Settings) string {
 	q.Set("mtu", strconv.Itoa(config.AmneziaWGMTU))
 	q.Set("header_protection_key", s.AmneziaWGHeaderKey)
 	q.Set("content_padding_addition", config.AmneziaWGPadding)
+	obfs := s.AWGObfsParams()
 	for k, v := range map[string]int{
-		"jc": config.AmneziaWGJc, "jmin": config.AmneziaWGJmin, "jmax": config.AmneziaWGJmax,
-		"s1": config.AmneziaWGS1, "s2": config.AmneziaWGS2, "s3": config.AmneziaWGS3, "s4": config.AmneziaWGS4,
-		"h1": config.AmneziaWGH1, "h2": config.AmneziaWGH2, "h3": config.AmneziaWGH3, "h4": config.AmneziaWGH4,
+		"jc": obfs.Jc, "jmin": obfs.Jmin, "jmax": obfs.Jmax,
+		"s1": obfs.S1, "s2": obfs.S2, "s3": obfs.S3, "s4": obfs.S4,
+		"h1": obfs.H1, "h2": obfs.H2, "h3": obfs.H3, "h4": obfs.H4,
 	} {
 		q.Set(k, strconv.Itoa(v))
 	}

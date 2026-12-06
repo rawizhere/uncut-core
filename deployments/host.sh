@@ -39,12 +39,15 @@ sysctl -w net.netfilter.nf_conntrack_max=65536 >/dev/null
 if [ -f /sys/module/nf_conntrack/parameters/hashsize ]; then
 	echo 16384 > /sys/module/nf_conntrack/parameters/hashsize
 fi
+mkdir -p /etc/modprobe.d
+printf 'options nf_conntrack hashsize=16384\n' > /etc/modprobe.d/uncut-conntrack.conf
 sysctl -w net.ipv4.tcp_tw_reuse=1 >/dev/null
 # mtproto-proxy piles up tens of thousands of TIME_WAIT entries toward Telegram middle proxies; short timeouts keep the table under the max.
 sysctl -w net.netfilter.nf_conntrack_tcp_timeout_time_wait=30 >/dev/null
 sysctl -w net.netfilter.nf_conntrack_tcp_timeout_fin_wait=60 >/dev/null
 sysctl -w net.netfilter.nf_conntrack_tcp_timeout_close_wait=45 >/dev/null
-printf 'net.netfilter.nf_conntrack_max = 65536\nnet.ipv4.tcp_tw_reuse = 1\nnet.netfilter.nf_conntrack_tcp_timeout_time_wait = 30\nnet.netfilter.nf_conntrack_tcp_timeout_fin_wait = 60\nnet.netfilter.nf_conntrack_tcp_timeout_close_wait = 45\n' > /etc/sysctl.d/99-uncut-conntrack.conf
+sysctl -w net.netfilter.nf_conntrack_udp_timeout_stream=60 >/dev/null
+printf 'net.netfilter.nf_conntrack_max = 65536\nnet.ipv4.tcp_tw_reuse = 1\nnet.netfilter.nf_conntrack_tcp_timeout_time_wait = 30\nnet.netfilter.nf_conntrack_tcp_timeout_fin_wait = 60\nnet.netfilter.nf_conntrack_tcp_timeout_close_wait = 45\nnet.netfilter.nf_conntrack_udp_timeout_stream = 60\n' > /etc/sysctl.d/99-uncut-conntrack.conf
 
 echo "==> network tuning (bbr, udp and tcp socket buffers)"
 modprobe tcp_bbr 2>/dev/null || true
@@ -54,8 +57,14 @@ sysctl -w net.core.default_qdisc=fq >/dev/null
 sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null
 sysctl -w "net.ipv4.tcp_rmem=4096 262144 16777216" >/dev/null
 sysctl -w "net.ipv4.tcp_wmem=4096 262144 16777216" >/dev/null
+sysctl -w net.ipv4.tcp_slow_start_after_idle=0 >/dev/null
+sysctl -w net.ipv4.tcp_notsent_lowat=16384 >/dev/null
+sysctl -w net.ipv4.tcp_mtu_probing=1 >/dev/null
+sysctl -w net.core.somaxconn=4096 >/dev/null
+sysctl -w net.core.netdev_max_backlog=4096 >/dev/null
 sysctl -w vm.min_free_kbytes=32768 >/dev/null
-printf 'net.core.rmem_max = 16777216\nnet.core.wmem_max = 16777216\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\nnet.ipv4.tcp_rmem = 4096 262144 16777216\nnet.ipv4.tcp_wmem = 4096 262144 16777216\nvm.min_free_kbytes = 32768\n' > /etc/sysctl.d/99-uncut-network.conf
+sysctl -w vm.swappiness=10 >/dev/null
+printf 'net.core.rmem_max = 16777216\nnet.core.wmem_max = 16777216\nnet.core.default_qdisc = fq\nnet.ipv4.tcp_congestion_control = bbr\nnet.ipv4.tcp_rmem = 4096 262144 16777216\nnet.ipv4.tcp_wmem = 4096 262144 16777216\nnet.ipv4.tcp_slow_start_after_idle = 0\nnet.ipv4.tcp_notsent_lowat = 16384\nnet.ipv4.tcp_mtu_probing = 1\nnet.core.somaxconn = 4096\nnet.core.netdev_max_backlog = 4096\nvm.min_free_kbytes = 32768\nvm.swappiness = 10\n' > /etc/sysctl.d/99-uncut-network.conf
 
 if [ "$TLSPORT" != 443 ]; then
 	if [ "$TLSPORT" = "$SSH_PORT" ] || [ "$TLSPORT" = 80 ]; then

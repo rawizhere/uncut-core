@@ -2,7 +2,6 @@ package supervisor
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"io"
 	"log/slog"
@@ -20,12 +19,12 @@ type ProcessSpec struct {
 	Name    string
 	Command string
 	Args    []string
+	// Env appends KEY=VALUE pairs to os.Environ() for this child process.
+	Env     []string
 	Dir     string
 	LogPath string
-	// ProbeAddr: optional loopback address for a TLS liveness probe; empty disables probing.
+	// ProbeAddr: optional loopback TCP address for a local liveness probe; empty disables probing.
 	ProbeAddr string
-	// ProbeSNI: ServerName for the probe handshake.
-	ProbeSNI string
 }
 
 type ManagedProcess struct {
@@ -89,6 +88,9 @@ func (s *Supervisor) startProcess(name string, mp *ManagedProcess) {
 	cmd.WaitDelay = 5 * time.Second
 	if mp.Spec.Dir != "" {
 		cmd.Dir = mp.Spec.Dir
+	}
+	if len(mp.Spec.Env) > 0 {
+		cmd.Env = append(os.Environ(), mp.Spec.Env...)
 	}
 
 	stdoutW := io.Writer(os.Stdout)
@@ -176,8 +178,8 @@ func (s *Supervisor) Respec(spec ProcessSpec) bool {
 		return false
 	}
 	cur := mp.Spec
-	if cur.Command == spec.Command && slices.Equal(cur.Args, spec.Args) && cur.Dir == spec.Dir &&
-		cur.LogPath == spec.LogPath && cur.ProbeAddr == spec.ProbeAddr && cur.ProbeSNI == spec.ProbeSNI {
+	if cur.Command == spec.Command && slices.Equal(cur.Args, spec.Args) && slices.Equal(cur.Env, spec.Env) &&
+		cur.Dir == spec.Dir && cur.LogPath == spec.LogPath && cur.ProbeAddr == spec.ProbeAddr {
 		return false
 	}
 	mp.Spec = spec
@@ -318,7 +320,7 @@ func (s *Supervisor) watchProbes() {
 		s.mu.Unlock()
 
 		for _, t := range targets {
-			ok := probeTLS(t.mp.Spec.ProbeAddr, t.mp.Spec.ProbeSNI)
+			ok := probeTCP(t.mp.Spec.ProbeAddr)
 			s.mu.Lock()
 			if ok {
 				t.mp.ProbeFails = 0
@@ -334,9 +336,10 @@ func (s *Supervisor) watchProbes() {
 	}
 }
 
-func probeTLS(addr, sni string) bool {
+// probeTCP verifies the loopback listener accepts connections without triggering outbound Reality fallback handshakes.
+func probeTCP(addr string) bool {
 	d := net.Dialer{Timeout: 3 * time.Second}
-	conn, err := tls.DialWithDialer(&d, "tcp", addr, &tls.Config{ServerName: sni, InsecureSkipVerify: true})
+	conn, err := d.Dial("tcp", addr)
 	if err != nil {
 		return false
 	}

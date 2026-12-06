@@ -59,6 +59,7 @@ func tproxySpec(opts setup.Options, logsDir string) supervisor.ProcessSpec {
 		Name:    "tproxy-server",
 		Command: "tproxy-server",
 		Args:    []string{"-config", filepath.Join(opts.InstallDir, "tproxy/config.json")},
+		Env:     []string{"GOMEMLIMIT=128MiB"},
 		LogPath: filepath.Join(logsDir, "tproxy-server.log"),
 	}
 }
@@ -69,12 +70,21 @@ func singboxSpec(settings *config.Settings, opts setup.Options, logsDir string) 
 		Name:    "sing-box",
 		Command: updater.SingBoxBin(opts.InstallDir),
 		Args:    []string{"run", "-c", filepath.Join(opts.InstallDir, "config.json")},
+		Env:     []string{"GOMEMLIMIT=384MiB"},
 		LogPath: filepath.Join(logsDir, "sing-box.log"),
 	}
-	// Probe through the reality inbound: a hung sing-box still shows in the process table, only a TLS handshake tells a serving one.
-	if slices.Contains(settings.Protocols, string(config.ProtoVLESSReality)) {
-		spec.ProbeAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.Reality))
-		spec.ProbeSNI = settings.RealityServerName
+	// Probe a purely local loopback TCP listener so liveness checks never trigger outbound Reality fallback handshakes.
+	switch {
+	case settings.Upstream != "" || settings.Egress != "":
+		spec.ProbeAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.EgressProbe))
+	case slices.Contains(settings.Protocols, string(config.ProtoXHTTPStealth)):
+		spec.ProbeAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.XHTTP))
+	case slices.Contains(settings.Protocols, string(config.ProtoVLESSWS)):
+		spec.ProbeAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.WS))
+	case slices.Contains(settings.Protocols, string(config.ProtoVLESSHTTPUpgrade)):
+		spec.ProbeAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.Upgrade))
+	case slices.Contains(settings.Protocols, string(config.ProtoVLESSGRPC)):
+		spec.ProbeAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.GRPC))
 	}
 	return spec
 }
@@ -108,6 +118,7 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 		Name:    "coredns",
 		Command: "coredns",
 		Args:    []string{"-conf", "/etc/coredns/Corefile"},
+		Env:     []string{"GOMEMLIMIT=48MiB"},
 		LogPath: filepath.Join(logsDir, "coredns.log"),
 	})
 

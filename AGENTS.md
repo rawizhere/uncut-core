@@ -104,7 +104,7 @@ sysctls, and swap. Host-level `ufw` and `fail2ban` live outside the container, h
     other nodes' `hy2://` or `vless://` links from their subscription files.
     `vless://` supports Reality or TLS over tcp, xhttp, ws, httpupgrade, and
     grpc, so list TCP links after `hy2://` as a QUIC-block fallback. Links sit
-    in a sing-box `urltest` group (`10m` interval, `300ms` tolerance,
+    in a sing-box `urltest` group (`2m` interval, `100ms` tolerance,
     `https://www.gstatic.com/generate_204`). A domain `hy2://` link expands
     into IPv6 then IPv4 members. Russian traffic stays local: `ru-only`,
     `.ru`/`.рф`/`.su`, and `geoip-ru` (runetfreedom) go direct, while
@@ -122,11 +122,11 @@ sysctls, and swap. Host-level `ufw` and `fail2ban` live outside the container, h
     through `sing-box` `webproxy-cascade` from `127.0.0.1:2397` through
     `upstream` to `127.0.0.1:2398` on the exit node. On a WARP exit node, it
     routes Telegram CIDRs, Telegram domains, and `127.0.0.1:2398` direct
-    instead of WARP. Every exit node in the cascade must keep Web Proxy on
-    (`mtproto-proxy` listening on `127.0.0.1:2398`) and accept the entry node's
-    32-hex `webproxy_secret` (same secret or added via
-    `raw set-webproxy-secrets <hex>...`, up to 15 extra; `--clear` removes
-    them).
+    instead of WARP. Every exit node in the cascade must accept the entry node's
+    32-hex `webproxy_secret` via `raw set-webproxy-secrets <hex>...` (up to 15
+    extra; `--clear` removes them), which keeps `mtproto-proxy` running on
+    `127.0.0.1:2398` even when `raw set-webproxy --off` disables `tproxy-server`
+    and nginx `/api/v1/`.
   - Rule sets refresh every 24h via sing-box (`cache.db`). Fallback copies in
     `/usr/share/uncut/rules` serve when no cached copy exists and a download fails.
 - Client toggle: `raw disable <name>` and `raw enable <name>` (and TUI

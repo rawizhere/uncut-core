@@ -196,6 +196,12 @@ func checkTransports(settings config.Settings) []Check {
 
 func checkBridge(ctx context.Context, settings config.Settings) Check {
 	if !settings.WebProxyEnabled() {
+		if settings.LocalMTProtoEnabled() {
+			if err := tproxy.CheckBackend(ctx, settings.WebProxyBackend()); err != nil {
+				return Check{Name: "tg bridge", Detail: err.Error(), Fix: "check mtproto-proxy.log"}
+			}
+			return Check{Name: "tg bridge", Pass: true, Detail: "backend only (exit)"}
+		}
 		return Check{Name: "tg bridge", Pass: true, Detail: "disabled"}
 	}
 	// CheckBridge retries for a starting daemon; a doctor run waits 10s at most.

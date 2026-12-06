@@ -102,7 +102,7 @@ ENVFILE="$SRC/deployments/.env"
 	echo "TAG=$TAG"
 	echo "TZ=$TZ"
 	echo "BANDWIDTH=$BANDWIDTH"
-	echo "LOG_LEVEL=info"
+	echo "LOG_LEVEL=warn"
 } > "$ENVFILE"
 
 cd "$SRC/deployments"

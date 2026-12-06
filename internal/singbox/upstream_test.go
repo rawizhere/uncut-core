@@ -80,10 +80,10 @@ func TestGenerateConfigUpstream(t *testing.T) {
 		t.Fatal("missing upstream outbound")
 	}
 	if ups["type"] != "urltest" || ups["url"] != "https://www.gstatic.com/generate_204" ||
-		ups["interval"] != "10m" || ups["tolerance"] != float64(300) {
+		ups["interval"] != "2m" || ups["tolerance"] != float64(100) {
 		t.Errorf("unexpected upstream outbound: %v", ups)
 	}
-	if cfg.Route["default_domain_resolver"] != "local" {
-		t.Errorf("default_domain_resolver = %v, want local", cfg.Route["default_domain_resolver"])
+	if cfg.Route["default_domain_resolver"] != "doh" {
+		t.Errorf("default_domain_resolver = %v, want doh", cfg.Route["default_domain_resolver"])
 	}
 }
