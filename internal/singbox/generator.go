@@ -102,14 +102,11 @@ func warpEndpoint(setting string) (map[string]any, error) {
 		return nil, fmt.Errorf("parse egress: %w", err)
 	}
 	return map[string]any{
-		"type":                          "wireguard",
-		"tag":                           "warp",
-		"mtu":                           1400,
-		"workers":                       2,
-		"preallocated_buffers_per_pool": 128,
-		"disable_pauses":                true,
-		"address":                       a.Address,
-		"private_key":                   a.PrivateKey,
+		"type":        "wireguard",
+		"tag":         "warp",
+		"mtu":         1400,
+		"address":     a.Address,
+		"private_key": a.PrivateKey,
 		"peers": []map[string]any{{
 			// engage.cloudflareclient.com; an IP spares sing-box a domain resolver for the endpoint.
 			"address":                       "162.159.192.1",
@@ -545,15 +542,18 @@ func fileExists(p string) bool {
 
 const ruBlockedURL = "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-blocked-all.srs"
 
-// withRuleSets adds DoH DNS over the active exit (keeping local for RU domains and bootstrap) and cache.db across restarts.
+// withRuleSets adds DoH DNS (over upstream on entry nodes, direct encrypted DoH on exit nodes so WARP hiccups never break direct DNS) and cache.db across restarts.
 func withRuleSets(out map[string]any, settings config.Settings, exit string) {
+	dohDetour := "direct"
+	if exit == "upstream" {
+		dohDetour = "upstream"
+	}
 	dnsCfg := map[string]any{
 		"servers": []map[string]any{
-			{"type": "https", "tag": "doh", "server": "1.1.1.1", "detour": exit},
+			{"type": "https", "tag": "doh", "server": "1.1.1.1", "detour": dohDetour},
 			{"type": "local", "tag": "local"},
 		},
-		"final":             "doh",
-		"independent_cache": true,
+		"final": "doh",
 	}
 	if exit == "upstream" {
 		dnsCfg["rules"] = []map[string]any{
