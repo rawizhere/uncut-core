@@ -39,7 +39,7 @@ The only unit test, `internal/singbox/upstream_test.go`, checks that issued link
 
 ## Deploying a node on a server
 
-Ask the operator first. Do not start without answers:
+Collect all 6 answers from the operator before running any host command:
 
 1. SSH access: user, host, port.
 2. Domain that already has a DNS-only A record (and optionally AAAA) pointing to that server.
@@ -68,7 +68,7 @@ Then run these steps in order:
     # 3. Verify, stopping at the first failure:
     docker ps --format '{{.Names}} {{.Status}}'   # uncut-node, healthy
     docker exec uncut-node raw doctor             # all PASS
-    ufw status                                    # ssh, 80/tcp, 443/tcp, 443/udp, AWGPORT/udp, HOP/udp
+    ufw status                                    # ssh, 80/tcp, 443/tcp, 443/udp, AWGPORT/udp, HOP/udp (+ TLSPORT/tcp if set)
     fail2ban-client status                        # sshd + uncut-dos + uncut-honeypot
 
 `raw doctor` (`--json` for a machine-readable list) checks the daemon, configs,
@@ -98,26 +98,26 @@ sysctls, and swap. Host-level `ufw` and `fail2ban` live outside the container, h
 - Telegram Web Proxy: `raw set-webproxy --off` / `--on` (and TUI `Maintenance`)
   stops or starts `tproxy-server` + `mtproto-proxy` and removes or restores the
   `/?bridge=` nginx route while keeping `webproxy_secret` intact.
-- Cascade: `raw set-upstream '<link>' ['<link>'...]` on an entry node sends
-  all client traffic (sing-box inbounds incl. AWG and MTProto FakeTLS) through other
-  nodes' links (add a client there, take its `hy2://` or `vless://` from its subscription file, see Live node paths;
-  `vless://` takes Reality or TLS over tcp, xhttp, ws, httpupgrade, grpc, so list TCP links after hy2 as a QUIC-block fallback);
-  `raw set-upstream --clear` returns to direct. `tproxy-server`/`mtproto-proxy`
-  still dial Telegram direct. With an upstream set, RU traffic stays local:
-  `ru-blocked-all` (forkop-lists) goes upstream, `ru-only`, `.ru`/`.рф`/`.su` and
-  `geoip-ru` (runetfreedom) go direct, the rest goes upstream. sing-box downloads
-  these rule sets itself and refreshes them every 24h (cached in `cache.db`); the image bakes
-  copies into `/usr/share/uncut/rules`, which serve when no cached copy exists and the download fails.
-  Links sit in a sing-box `urltest` group (`10m` interval, `300ms` tolerance) probing
-  `https://www.gstatic.com/generate_204` so dead or degraded exits drop out automatically;
-  a domain hy2 link becomes two members, IPv6 first, then IPv4.
-- Egress: `raw set-egress warp` registers a free Cloudflare WARP device and sends all client
-  traffic out through it (wireguard endpoint `warp`, route `final`), so the node's own address
-  never shows up as an exit; if WARP is down, that traffic does not leave at all. Sites in
-  `ru-blocked-all` (forkop-lists, refreshed every 24h) exit direct from the node's own address;
-  BitTorrent stays on WARP.
-- Cascade and egress are also in TUI `15. Cascade & Egress`. `raw set-egress --clear`
-  returns to direct. Ignored while an upstream is set. Used on cascade exit nodes.
+- Cascade & Egress (also in TUI `15. Cascade & Egress`):
+  - Cascade: `raw set-upstream '<link>' ['<link>'...]` sends client traffic
+    from all sing-box inbounds (including AWG and MTProto FakeTLS) through
+    other nodes' `hy2://` or `vless://` links from their subscription files.
+    `vless://` supports Reality or TLS over tcp, xhttp, ws, httpupgrade, and
+    grpc, so list TCP links after `hy2://` as a QUIC-block fallback. Links sit
+    in a sing-box `urltest` group (`10m` interval, `300ms` tolerance,
+    `https://www.gstatic.com/generate_204`). A domain `hy2://` link expands
+    into IPv6 then IPv4 members. Russian traffic stays local: `ru-only`,
+    `.ru`/`.рф`/`.su`, and `geoip-ru` (runetfreedom) go direct, while
+    `ru-blocked-all` (forkop-lists) and everything else go upstream.
+    `tproxy-server` and `mtproto-proxy` still dial Telegram direct. Clear with
+    `raw set-upstream --clear`.
+  - WARP egress: `raw set-egress warp` registers a free Cloudflare WARP device
+    and routes client traffic out through it (wireguard endpoint `warp`, route
+    `final`, fail-closed if WARP is down). Use it on cascade exit nodes.
+    `ru-blocked-all` exits direct from the node, and BitTorrent stays on WARP.
+    An active upstream overrides WARP egress. Clear with `raw set-egress --clear`.
+  - Rule sets refresh every 24h via sing-box (`cache.db`). Fallback copies in
+    `/usr/share/uncut/rules` serve when no cached copy exists and a download fails.
 - Client toggle: `raw disable <name>` and `raw enable <name>` (and TUI
   `Client Details`) turn a client off in `sing-box` and empty its subscription
   while preserving its UUID, AWG keys, and subscription URL.
