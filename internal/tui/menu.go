@@ -1042,16 +1042,24 @@ func (m *Menu) manageEgress(ctx context.Context) {
 	case s.Egress != "":
 		state = "Cloudflare WARP, sites blocked in Russia direct"
 	}
+	tgState := "off (default)"
+	if s.TelegramRoute {
+		tgState = "on (cascade / bypass WARP)"
+	}
 	var action string
 	form := huh.NewForm(
 		huh.NewGroup(
 			huh.NewSelect[string]().
-				Title("Client traffic now leaves: "+state).
+				Title("Client traffic: "+state+" | Telegram routing: "+tgState).
 				Options(
 					huh.NewOption("1. Cascade: set upstream links", "upstream"),
 					huh.NewOption("2. Cascade: clear upstream", "upstream_clear"),
 					huh.NewOption("3. Egress: exit through Cloudflare WARP", "warp"),
 					huh.NewOption("4. Egress: clear WARP", "warp_clear"),
+					huh.NewOption("5. Telegram routing: enable (cascade / bypass WARP)", "tg_on"),
+					huh.NewOption("6. Telegram routing: disable (revert to default)", "tg_off"),
+					huh.NewOption("7. Exit node: set extra webproxy secrets", "wp_secrets"),
+					huh.NewOption("8. Exit node: clear extra webproxy secrets", "wp_secrets_clear"),
 					huh.NewOption("0. Back", "back"),
 				).
 				Value(&action),
@@ -1079,6 +1087,20 @@ func (m *Menu) manageEgress(ctx context.Context) {
 		err = nodeops.SetEgress(ctx, m.store, false)
 	case "warp_clear":
 		err = nodeops.SetEgress(ctx, m.store, true)
+	case "tg_on":
+		err = nodeops.SetTelegramRoute(ctx, m.store, m.opts, true)
+	case "tg_off":
+		err = nodeops.SetTelegramRoute(ctx, m.store, m.opts, false)
+	case "wp_secrets":
+		raw := strings.Join(s.WebProxyExtraSecrets, "\n")
+		if err := huh.NewForm(huh.NewGroup(huh.NewText().
+			Title("Extra 32-hex webproxy secrets from cascade entry nodes, one per line").
+			Value(&raw))).Run(); err != nil {
+			return
+		}
+		_, err = nodeops.SetWebProxyExtraSecrets(ctx, m.store, m.opts, strings.Fields(raw))
+	case "wp_secrets_clear":
+		_, err = nodeops.SetWebProxyExtraSecrets(ctx, m.store, m.opts, nil)
 	}
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)

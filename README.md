@@ -36,7 +36,8 @@ SNI is rejected with `ssl_reject_handshake on;`.
 
 The remaining loopback listeners are `10001-10004` (VLESS transports), `8440`
 (non-proxy_protocol HTTPS fallback for self-SNI Reality), `8441` (Hysteria2
-masquerade 404), `2398` (plain `mtproto-proxy` backend for `tproxy-server` on
+masquerade 404), `2397` (`webproxy-cascade` direct inbound when Telegram
+routing is on), `2398` (plain `mtproto-proxy` backend for `tproxy-server` on
 `8080`), `2400` (`egress-probe` socks inbound for `raw doctor`), and `3053`
 (CoreDNS DoH).
 
@@ -114,6 +115,8 @@ raw rotate-sub phone --yes  # new subscription token for one client; the old URL
 raw set-protocols --protocols ...             # set active server transports
 raw set-client-protocols phone --protocols ... # explicit per-client allowlist (or --inherit)
 raw set-webproxy --off|--on                   # toggle Telegram Web Proxy bridge
+raw set-telegram-route --on|--off             # toggle Telegram cascade routing and WARP bypass
+raw set-webproxy-secrets <hex>...             # allow entry nodes' webproxy secrets on exit mtproto-proxy (--clear)
 raw set-upstream '<link>'...                  # cascade traffic through hy2:// or vless:// (--clear for direct)
 raw set-egress warp                           # exit traffic through Cloudflare WARP (--clear for direct)
 raw set-sni example.com --yes                 # set Reality SNI
@@ -171,19 +174,34 @@ links never share a key. `raw info` prints both links.
   degraded exits drop out automatically. A domain `hy2://` link expands into
   IPv6 and IPv4 members. Russian traffic stays local: `ru-only`,
   `.ru`/`.рф`/`.su`, and `geoip-ru` go direct, while `ru-blocked-all` and
-  everything else go upstream. `tproxy-server` and `mtproto-proxy` still dial
-  Telegram direct. Run `raw set-upstream --clear` to return to direct.
+  everything else go upstream. By default, `tproxy-server` and `mtproto-proxy`
+  still dial Telegram direct; enable `raw set-telegram-route --on` to cascade
+  the Web Proxy Bridge as well. Run `raw set-upstream --clear` to return to
+  direct.
 - **Cloudflare WARP egress.** `raw set-egress warp` registers a free WARP
   device and routes client traffic out through it, so the node's own IP does
   not appear as the exit. If WARP goes down, that traffic stops instead of
   falling back to direct. Sites in `ru-blocked-all` exit direct from the node,
   and BitTorrent stays on WARP. An active upstream overrides WARP egress. Run
   `raw set-egress --clear` to return to direct.
+- **Telegram routing.** `raw set-telegram-route --on` / `--off` is off by
+  default. On a cascade entry node, it pins Telegram CIDRs and domains to
+  `upstream` before Russian bypass rules, stops local `mtproto-proxy`, and
+  forwards `tproxy-server` through a `sing-box` direct inbound on
+  `127.0.0.1:2397` to `127.0.0.1:2398` on the exit node. On a WARP exit node,
+  it routes Telegram CIDRs, Telegram domains, and cascaded webproxy traffic
+  (`127.0.0.1:2398`) direct instead of through WARP. Every exit node in the
+  cascade needs Web Proxy enabled (`mtproto-proxy` on `127.0.0.1:2398`) and the
+  entry node's 32-hex `webproxy_secret` registered via
+  `raw set-webproxy-secrets <hex>...` (up to 15 extra secrets, unless both
+  nodes already share the same secret). Run `raw set-telegram-route --off` to
+  revert to default routing and local `mtproto-proxy`.
 
 sing-box refreshes the routing rule sets every 24 hours and caches them in
 `cache.db`. The image includes fallback copies in `/usr/share/uncut/rules` for
-cold starts when a download fails. You can also set both modes through
-`install.sh` (`--upstream`, `--egress warp`) or `raw menu` (`15. Cascade & Egress`).
+cold starts when a download fails. `install.sh` accepts `--upstream` and
+`--egress warp`, and `raw menu` (`15. Cascade & Egress`) manages upstream
+links, WARP egress, Telegram routing, and extra webproxy secrets.
 
 ## Ops notes
 
@@ -213,7 +231,8 @@ go test ./...
 sh -n deployments/*.sh
 ```
 
-`internal/singbox/upstream_test.go` verifies that issued links parse back as
-cascade upstreams. Verify config changes by rendering and inspecting them;
-check a running node with `raw doctor`, `curl 127.0.0.1:8088/healthz`, and the
-daemon logs.
+Unit tests in `internal/singbox/` verify that issued links parse back as
+cascade upstreams and that Telegram cascade and WARP-bypass routing toggles
+cleanly. Verify other config changes by rendering and inspecting them; check a
+running node with `raw doctor`, `curl 127.0.0.1:8088/healthz`, and the daemon
+logs.

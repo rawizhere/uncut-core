@@ -204,8 +204,15 @@ func checkBridge(ctx context.Context, settings config.Settings) Check {
 	if err := tproxy.CheckBridge(ctx, settings.Domain, settings.WebProxySecret); err != nil {
 		return Check{Name: "tg bridge", Detail: err.Error(), Fix: "check tproxy-server.log"}
 	}
-	if err := tproxy.CheckBackend(ctx, ""); err != nil {
-		return Check{Name: "tg bridge", Detail: err.Error(), Fix: "check mtproto-proxy.log"}
+	if err := tproxy.CheckBackend(ctx, settings.WebProxyBackend()); err != nil {
+		fix := "check mtproto-proxy.log"
+		if settings.WebProxyCascaded() {
+			fix = "check sing-box.log"
+		}
+		return Check{Name: "tg bridge", Detail: err.Error(), Fix: fix}
+	}
+	if settings.WebProxyCascaded() {
+		return Check{Name: "tg bridge", Pass: true, Detail: "page and cascaded backend answer"}
 	}
 	return Check{Name: "tg bridge", Pass: true, Detail: "page and backend answer"}
 }

@@ -33,6 +33,16 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 	if settings.MTProtoTLSDomain != "" && settings.MTProtoRawSecret != "" {
 		inbounds = append(inbounds, mtproxyInbound(settings))
 	}
+	if settings.WebProxyCascaded() {
+		inbounds = append(inbounds, map[string]any{
+			"type":             "direct",
+			"tag":              "webproxy-cascade",
+			"listen":           "127.0.0.1",
+			"listen_port":      config.Ports.MTProtoCascade,
+			"override_address": "127.0.0.1",
+			"override_port":    config.Ports.MTProtoBridge,
+		})
+	}
 
 	out := map[string]any{
 		"log":       map[string]any{"level": "info", "timestamp": true},
@@ -48,7 +58,7 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 		// First outbound is sing-box's default route, so every inbound leaves through the upstream.
 		out["outbounds"] = append(ups, map[string]any{"type": "direct", "tag": "direct"})
 		exit = "upstream"
-		out["route"] = ruBypassRoute(exit)
+		out["route"] = ruBypassRoute(exit, settings.TelegramRoute, settings.WebProxyCascaded())
 		withRuleSets(out, settings)
 	}
 	var endpoints []map[string]any
@@ -68,7 +78,7 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 		out["endpoints"] = endpoints
 	}
 	if exit == "warp" {
-		out["route"] = warpRoute()
+		out["route"] = warpRoute(settings.TelegramRoute)
 		withRuleSets(out, settings)
 	}
 	if exit != "direct" {
@@ -504,22 +514,84 @@ func withRuleSets(out map[string]any, settings config.Settings) {
 	}}
 }
 
+// Official Telegram DC and server ranges from https://core.telegram.org/resources/cidr.txt.
+var telegramCIDRs = []string{
+	"91.105.192.0/23",
+	"91.108.4.0/22",
+	"91.108.8.0/22",
+	"91.108.12.0/22",
+	"91.108.16.0/22",
+	"91.108.20.0/22",
+	"91.108.56.0/22",
+	"149.154.160.0/20",
+	"185.76.151.0/24",
+	"2001:67c:4e8::/48",
+	"2001:b28:f23c::/48",
+	"2001:b28:f23d::/48",
+	"2001:b28:f23f::/48",
+	"2a0a:f280::/32",
+}
+
+var telegramDomains = []string{
+	"telegram.org",
+	"t.me",
+	"telegram.me",
+	"tdesktop.com",
+	"telegra.ph",
+	"telesco.pe",
+	"tg.dev",
+	"cdn-telegram.org",
+	"comments.app",
+	"contest.com",
+	"fragment.com",
+	"graph.org",
+	"quiz.directory",
+	"stel.com",
+}
+
 // warpRoute sends sites blocked in Russia out direct: they are foreign and report nothing to RKN, and some refuse WARP.
 // Everything else, torrents included, leaves through WARP, so unknown hosts and abuse complaints never see the node's own address.
-func warpRoute() map[string]any {
+// When telegramRoute is enabled, Telegram CIDRs/domains and cascaded webproxy traffic (127.0.0.1:2398) also bypass WARP.
+func warpRoute(telegramRoute bool) map[string]any {
+	rules := []map[string]any{
+		{"action": "sniff"},
+		{"protocol": "bittorrent", "outbound": "warp"},
+	}
+	if telegramRoute {
+		rules = append(rules,
+			map[string]any{"ip_cidr": []string{"127.0.0.1/32"}, "port": []int{config.Ports.MTProtoBridge}, "outbound": "direct"},
+			map[string]any{"ip_cidr": telegramCIDRs, "outbound": "direct"},
+			map[string]any{"domain_suffix": telegramDomains, "outbound": "direct"},
+		)
+	}
+	rules = append(rules, map[string]any{"rule_set": "ru-blocked", "outbound": "direct"})
 	return map[string]any{
 		"rule_set": []map[string]any{remoteRuleSet("ru-blocked", ruBlockedURL)},
-		"rules": []map[string]any{
-			{"action": "sniff"},
-			{"protocol": "bittorrent", "outbound": "warp"},
-			{"rule_set": "ru-blocked", "outbound": "direct"},
-		},
-		"final": "warp",
+		"rules":    rules,
+		"final":    "warp",
 	}
 }
 
 // ruBypassRoute keeps a cascade entry node's Russian traffic local and sends blocked or foreign traffic upstream.
-func ruBypassRoute(upstream string) map[string]any {
+// When telegramRoute is enabled, Telegram CIDRs/domains and cascaded webproxy traffic are pinned to upstream before RU rules.
+func ruBypassRoute(upstream string, telegramRoute, webproxyCascaded bool) map[string]any {
+	rules := []map[string]any{
+		{"action": "sniff"},
+	}
+	if webproxyCascaded {
+		rules = append(rules, map[string]any{"inbound": "webproxy-cascade", "outbound": upstream})
+	}
+	if telegramRoute {
+		rules = append(rules,
+			map[string]any{"ip_cidr": telegramCIDRs, "outbound": upstream},
+			map[string]any{"domain_suffix": telegramDomains, "outbound": upstream},
+		)
+	}
+	rules = append(rules,
+		map[string]any{"rule_set": "ru-blocked", "outbound": upstream},
+		map[string]any{"rule_set": []string{"ru-only", "geoip-ru"}, "outbound": "direct"},
+		map[string]any{"domain_suffix": []string{"ru", "xn--p1ai", "su"}, "outbound": "direct"},
+	)
 	return map[string]any{
 		"default_domain_resolver": "local",
 		"rule_set": []map[string]any{
@@ -527,12 +599,7 @@ func ruBypassRoute(upstream string) map[string]any {
 			remoteRuleSet("ru-only", "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-only.srs"),
 			remoteRuleSet("geoip-ru", "https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/sing-box/rule-set-geoip/geoip-ru.srs"),
 		},
-		"rules": []map[string]any{
-			{"action": "sniff"},
-			{"rule_set": "ru-blocked", "outbound": upstream},
-			{"rule_set": []string{"ru-only", "geoip-ru"}, "outbound": "direct"},
-			{"domain_suffix": []string{"ru", "xn--p1ai", "su"}, "outbound": "direct"},
-		},
+		"rules": rules,
 		// Explicit: the AWG endpoint also counts as an outbound, so the default route is not guaranteed.
 		"final": upstream,
 	}

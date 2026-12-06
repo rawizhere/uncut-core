@@ -140,31 +140,33 @@ func Bootstrap(ctx context.Context, store *db.Store, cfg *config.AppConfig, opts
 func Load(store *db.Store, opts Options) (config.Settings, error) {
 	var err error
 	settings := config.Settings{
-		InstallDir:         opts.InstallDir,
-		SubsDir:            opts.SubsDir,
-		LogDir:             opts.LogDir,
-		Protocols:          splitList(get(store, "protocols")),
-		Domain:             get(store, "domain"),
-		IP:                 get(store, "server_ip"),
-		Tag:                get(store, "tag"),
-		Email:              get(store, "email"),
-		RealityPrivKey:     get(store, "reality_private_key"),
-		RealityPubKey:      get(store, "reality_public_key"),
-		RealityShortID:     get(store, "reality_short_id"),
-		Hysteria2Obfs:      get(store, "hysteria2_obfs"),
-		Hysteria2HopPorts:  get(store, "hysteria2_hop_ports"),
-		Hysteria2UpMbps:    get(store, "hysteria2_up_mbps"),
-		Hysteria2DownMbps:  get(store, "hysteria2_down_mbps"),
-		Fingerprint:        cmp.Or(get(store, "fingerprint"), config.DefaultFingerprint),
-		MTProtoRawSecret:   get(store, "mtproto_raw_secret"),
-		WebProxySecret:     get(store, "webproxy_secret"),
-		WebProxyDisabled:   get(store, "webproxy_disabled") == "1",
-		Upstream:           get(store, "upstream"),
-		Egress:             get(store, "egress"),
-		MTProtoTLSDomain:   get(store, "mtproto_tls_domain"),
-		AmneziaWGPrivKey:   get(store, "awg_private_key"),
-		AmneziaWGPubKey:    get(store, "awg_public_key"),
-		AmneziaWGHeaderKey: get(store, "awg_header_protection_key"),
+		InstallDir:           opts.InstallDir,
+		SubsDir:              opts.SubsDir,
+		LogDir:               opts.LogDir,
+		Protocols:            splitList(get(store, "protocols")),
+		Domain:               get(store, "domain"),
+		IP:                   get(store, "server_ip"),
+		Tag:                  get(store, "tag"),
+		Email:                get(store, "email"),
+		RealityPrivKey:       get(store, "reality_private_key"),
+		RealityPubKey:        get(store, "reality_public_key"),
+		RealityShortID:       get(store, "reality_short_id"),
+		Hysteria2Obfs:        get(store, "hysteria2_obfs"),
+		Hysteria2HopPorts:    get(store, "hysteria2_hop_ports"),
+		Hysteria2UpMbps:      get(store, "hysteria2_up_mbps"),
+		Hysteria2DownMbps:    get(store, "hysteria2_down_mbps"),
+		Fingerprint:          cmp.Or(get(store, "fingerprint"), config.DefaultFingerprint),
+		MTProtoRawSecret:     get(store, "mtproto_raw_secret"),
+		WebProxySecret:       get(store, "webproxy_secret"),
+		WebProxyDisabled:     get(store, "webproxy_disabled") == "1",
+		WebProxyExtraSecrets: splitList(get(store, "webproxy_extra_secrets")),
+		TelegramRoute:        get(store, "telegram_route") == "1",
+		Upstream:             get(store, "upstream"),
+		Egress:               get(store, "egress"),
+		MTProtoTLSDomain:     get(store, "mtproto_tls_domain"),
+		AmneziaWGPrivKey:     get(store, "awg_private_key"),
+		AmneziaWGPubKey:      get(store, "awg_public_key"),
+		AmneziaWGHeaderKey:   get(store, "awg_header_protection_key"),
 	}
 	if p, err := strconv.Atoi(get(store, "awg_port")); err == nil {
 		settings.AWGPort = p
@@ -250,7 +252,7 @@ func RebuildAll(ctx context.Context, store *db.Store, sup *supervisor.Supervisor
 
 	tpChanged := false
 	if settings.WebProxyEnabled() {
-		tpFiles, err := tproxy.Files(opts.InstallDir, settings.Domain, settings.WebProxySecret, tproxy.DefaultPublicDir)
+		tpFiles, err := tproxy.Files(opts.InstallDir, settings.Domain, settings.WebProxySecret, settings.WebProxyBackend(), tproxy.DefaultPublicDir)
 		if err != nil {
 			return fmt.Errorf("render tproxy config: %w", err)
 		}

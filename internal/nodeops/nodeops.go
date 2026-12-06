@@ -74,8 +74,14 @@ type Info struct {
 	Egress string `json:"egress"`
 	// Upstream lists cascade exits as scheme://host:port without passwords.
 	Upstream string `json:"upstream"`
-	// WebProxyEnabled reports whether tproxy-server and mtproto-proxy are active.
+	// WebProxyEnabled reports whether tproxy-server is active.
 	WebProxyEnabled bool `json:"webproxy_enabled"`
+	// WebProxyCascaded reports whether tproxy-server forwards MTProto streams through sing-box upstream.
+	WebProxyCascaded bool `json:"webproxy_cascaded,omitempty"`
+	// WebProxyExtraSecrets lists extra MTProto secrets accepted by local mtproto-proxy from cascade entry nodes.
+	WebProxyExtraSecrets []string `json:"webproxy_extra_secrets,omitempty"`
+	// TelegramRoute reports whether cascade-aware Telegram routing (upstream on entry, direct bypass of WARP on exit) is enabled.
+	TelegramRoute bool `json:"telegram_route,omitempty"`
 	// BridgeURL is the masked Telegram web-proxy page; empty when disabled or without a secret.
 	BridgeURL string `json:"bridge_url"`
 	// WebProxyURL is the tg://webproxy link carrying the marked secret.
@@ -417,24 +423,27 @@ func GetInfo(store *db.Store, opts setup.Options) (*Info, error) {
 	}
 
 	return &Info{
-		Version:             config.Version,
-		Tag:                 settings.Tag,
-		Domain:              settings.Domain,
-		TLSPort:             tlsPort,
-		TransportRev:        settings.Transport.Rev(),
-		Protocols:           settings.Protocols,
-		Clients:             len(clients),
-		CertExpires:         certExpires,
-		Egress:              egressMode(settings),
-		Upstream:            upstreamHost(settings.Upstream),
-		WebProxyEnabled:     settings.WebProxyEnabled(),
-		BridgeURL:           bridgeURL,
-		WebProxyURL:         webproxyURL,
-		MTProtoTLSDomain:    settings.MTProtoTLSDomain,
-		MTProtoURL:          mtprotoURL,
-		SingBoxVersion:      updater.CurrentVersion(opts.InstallDir),
-		SingBoxImageVersion: updater.ImageVersion(),
-		DohURL:              "https://" + settings.HTTPSHost() + settings.Transport.DoHPath(),
+		Version:              config.Version,
+		Tag:                  settings.Tag,
+		Domain:               settings.Domain,
+		TLSPort:              tlsPort,
+		TransportRev:         settings.Transport.Rev(),
+		Protocols:            settings.Protocols,
+		Clients:              len(clients),
+		CertExpires:          certExpires,
+		Egress:               egressMode(settings),
+		Upstream:             upstreamHost(settings.Upstream),
+		WebProxyEnabled:      settings.WebProxyEnabled(),
+		WebProxyCascaded:     settings.WebProxyCascaded(),
+		WebProxyExtraSecrets: settings.WebProxyExtraSecrets,
+		TelegramRoute:        settings.TelegramRoute,
+		BridgeURL:            bridgeURL,
+		WebProxyURL:          webproxyURL,
+		MTProtoTLSDomain:     settings.MTProtoTLSDomain,
+		MTProtoURL:           mtprotoURL,
+		SingBoxVersion:       updater.CurrentVersion(opts.InstallDir),
+		SingBoxImageVersion:  updater.ImageVersion(),
+		DohURL:               "https://" + settings.HTTPSHost() + settings.Transport.DoHPath(),
 	}, nil
 }
 
@@ -569,6 +578,39 @@ func SetWebProxyEnabled(ctx context.Context, store *db.Store, opts setup.Options
 		return fmt.Errorf("rebuild configs: %w", err)
 	}
 	return nil
+}
+
+// SetTelegramRoute toggles cascade-aware Telegram routing:
+// on cascade entry nodes, pins Telegram CIDRs/domains and Web Proxy Bridge through upstream;
+// on WARP exit nodes, routes Telegram CIDRs/domains and cascaded webproxy (127.0.0.1:2398) direct instead of through WARP.
+func SetTelegramRoute(ctx context.Context, store *db.Store, opts setup.Options, enabled bool) error {
+	value := ""
+	if enabled {
+		value = "1"
+	}
+	if err := store.SetSetting("telegram_route", value); err != nil {
+		return fmt.Errorf("save telegram_route: %w", err)
+	}
+	if err := setup.Reload(ctx); err != nil {
+		return fmt.Errorf("rebuild configs: %w", err)
+	}
+	return nil
+}
+
+// SetWebProxyExtraSecrets stores additional 16-byte hex secrets accepted by local mtproto-proxy (-S),
+// allowing cascade entry nodes to forward tproxy-server traffic to this node's mtproto-proxy.
+func SetWebProxyExtraSecrets(ctx context.Context, store *db.Store, opts setup.Options, secrets []string) ([]string, error) {
+	cleaned, err := config.CleanWebProxySecrets(secrets)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.SetSetting("webproxy_extra_secrets", strings.Join(cleaned, ",")); err != nil {
+		return nil, fmt.Errorf("save webproxy_extra_secrets: %w", err)
+	}
+	if err := setup.Reload(ctx); err != nil {
+		return nil, fmt.Errorf("rebuild configs: %w", err)
+	}
+	return cleaned, nil
 }
 
 // SetUpstream routes all client traffic through other nodes' hy2:// or vless:// links (cascade), first link preferred;

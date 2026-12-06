@@ -83,6 +83,8 @@ func main() {
 	rootCmd.AddCommand(setProtocolsCmd())
 	rootCmd.AddCommand(setClientProtocolsCmd())
 	rootCmd.AddCommand(setWebProxyCmd())
+	rootCmd.AddCommand(setTelegramRouteCmd())
+	rootCmd.AddCommand(setWebProxySecretsCmd())
 	rootCmd.AddCommand(setUpstreamCmd())
 	rootCmd.AddCommand(setEgressCmd())
 	rootCmd.AddCommand(breaking(setMTProtoTLSCmd()))
@@ -535,11 +537,23 @@ func infoCmd() *cobra.Command {
 			if info.Upstream != "" {
 				fmt.Printf("upstream:      %s\n", info.Upstream)
 			}
+			if info.TelegramRoute {
+				mode := "on"
+				if info.WebProxyCascaded {
+					mode = "on (cascade + webproxy)"
+				} else if info.Egress == "warp" {
+					mode = "on (bypass WARP)"
+				}
+				fmt.Printf("tg route:      %s\n", mode)
+			}
 			if !info.WebProxyEnabled {
 				fmt.Println("tg web proxy:  off (raw set-webproxy --on)")
 			} else if info.WebProxyURL != "" {
 				fmt.Printf("tg web proxy:  %s\n", info.WebProxyURL)
 				fmt.Printf("bridge page:   %s\n", info.BridgeURL)
+			}
+			if len(info.WebProxyExtraSecrets) > 0 {
+				fmt.Printf("tg wp secrets: %d extra\n", len(info.WebProxyExtraSecrets))
 			}
 			if info.MTProtoURL != "" {
 				fmt.Printf("mtproto:       %s\n", info.MTProtoURL)
@@ -787,6 +801,81 @@ func setWebProxyCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&on, "on", false, "enable Telegram Web Proxy")
 	cmd.Flags().BoolVar(&off, "off", false, "disable Telegram Web Proxy")
+	return cmd
+}
+
+func setTelegramRouteCmd() *cobra.Command {
+	var on, off bool
+	cmd := &cobra.Command{
+		Use:   "set-telegram-route [on|off]",
+		Short: "Toggle cascade-aware Telegram routing (entry: force Telegram & webproxy through upstream; exit: bypass WARP)",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if on && off {
+				return fmt.Errorf("pass either --on or --off, not both")
+			}
+			var enabled bool
+			switch {
+			case on:
+				if len(args) > 0 {
+					return fmt.Errorf("give the state either as an argument or with --on/--off, not both")
+				}
+				enabled = true
+			case off:
+				if len(args) > 0 {
+					return fmt.Errorf("give the state either as an argument or with --on/--off, not both")
+				}
+				enabled = false
+			case len(args) == 1:
+				switch strings.ToLower(strings.TrimSpace(args[0])) {
+				case "on", "enable", "true", "1":
+					enabled = true
+				case "off", "disable", "false", "0":
+					enabled = false
+				default:
+					return fmt.Errorf("expected on or off, got %q", args[0])
+				}
+			default:
+				return fmt.Errorf("pass on/off or --on/--off")
+			}
+			if err := nodeops.SetTelegramRoute(cmd.Context(), store, opts, enabled); err != nil {
+				return err
+			}
+			if enabled {
+				fmt.Println("Telegram routing enabled: entry nodes cascade Telegram & webproxy via upstream; WARP exits send Telegram direct")
+			} else {
+				fmt.Println("Telegram routing disabled: reverted to default routing and local mtproto-proxy")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&on, "on", false, "enable cascade-aware Telegram routing")
+	cmd.Flags().BoolVar(&off, "off", false, "disable cascade-aware Telegram routing")
+	return cmd
+}
+
+func setWebProxySecretsCmd() *cobra.Command {
+	var clearSecrets bool
+	cmd := &cobra.Command{
+		Use:   "set-webproxy-secrets <hex>...",
+		Short: "Allow extra 32-hex webproxy secrets from cascade entry nodes on this node's mtproto-proxy; --clear removes them",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if clearSecrets == (len(args) > 0) {
+				return fmt.Errorf("pass one or more 32-hex secrets or --clear")
+			}
+			applied, err := nodeops.SetWebProxyExtraSecrets(cmd.Context(), store, opts, args)
+			if err != nil {
+				return err
+			}
+			if len(applied) == 0 {
+				fmt.Println("Extra webproxy secrets cleared; mtproto-proxy accepts only this node's own secret")
+			} else {
+				fmt.Printf("Extra webproxy secrets saved (%d); mtproto-proxy restarted\n", len(applied))
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&clearSecrets, "clear", false, "remove all extra webproxy secrets")
 	return cmd
 }
 

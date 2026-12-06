@@ -138,12 +138,15 @@ const DefaultPublicDir = "/srv/tproxy-site"
 var DefaultBackend = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.MTProtoBridge))
 
 // Files renders the tproxy config and profiles by path; tproxy reads them only at startup, so the caller restarts it when they change.
-func Files(installDir, domain, secret, publicDir string) (map[string][]byte, error) {
+func Files(installDir, domain, secret, backend, publicDir string) (map[string][]byte, error) {
 	tproxyDir := filepath.Join(installDir, "tproxy")
 	if err := os.MkdirAll(tproxyDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create tproxy dir: %w", err)
 	}
 
+	if backend == "" {
+		backend = DefaultBackend
+	}
 	if publicDir == "" {
 		publicDir = DefaultPublicDir
 	}
@@ -161,7 +164,7 @@ func Files(installDir, domain, secret, publicDir string) (map[string][]byte, err
 			{
 				Name:        "default",
 				Secret:      secret,
-				Backend:     DefaultBackend,
+				Backend:     backend,
 				CarrierMode: "https",
 			},
 		},
