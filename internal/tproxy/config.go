@@ -3,6 +3,7 @@ package tproxy
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -131,6 +132,21 @@ func ensureSiteIndex(publicDir string) error {
 	return config.WriteFileAtomic(indexPath, []byte(indexHTML), 0o644)
 }
 
+// ensureTokenKey provisions a persistent 32-byte key file required by tproxy-server (>= d98eea77) for local carrier token signing.
+func ensureTokenKey(path string) error {
+	if info, err := os.Stat(path); err == nil {
+		if info.Size() == 32 {
+			return nil
+		}
+		return fmt.Errorf("token key %s has %d bytes, want 32", path, info.Size())
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return fmt.Errorf("generate token key: %w", err)
+	}
+	return config.WriteFileAtomic(path, key, 0o600)
+}
+
 // DefaultPublicDir is where the operator-owned public site lives on a node.
 const DefaultPublicDir = "/srv/tproxy-site"
 
@@ -154,9 +170,12 @@ func Files(installDir, domain, secret, backend, publicDir string) (map[string][]
 	profilesFile := filepath.Join(tproxyDir, "profiles.json")
 	configFile := filepath.Join(tproxyDir, "config.json")
 
-	// tproxy-server refuses to start without an index in public_dir.
+	// tproxy-server refuses to start without an index in public_dir and a persistent 32-byte token.key.
 	if err := ensureSiteIndex(publicDir); err != nil {
 		return nil, fmt.Errorf("ensure tproxy site index: %w", err)
+	}
+	if err := ensureTokenKey(filepath.Join(tproxyDir, "token.key")); err != nil {
+		return nil, fmt.Errorf("ensure tproxy token key: %w", err)
 	}
 
 	profiles := ProfilesConfig{
