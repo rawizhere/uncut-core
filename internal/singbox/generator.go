@@ -300,7 +300,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 					"handshake":           realityHandshake(sni, settings.Domain),
 					"private_key":         settings.RealityPrivKey,
 					"short_id":            shortIDs,
-					"max_time_difference": "5m",
+					"max_time_difference": "1m",
 				},
 			},
 		}, nil

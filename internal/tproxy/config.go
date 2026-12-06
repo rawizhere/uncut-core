@@ -193,9 +193,13 @@ func Files(installDir, domain, secret, backend, publicDir string) (map[string][]
 	return map[string][]byte{profilesFile: profilesData, configFile: cfgData}, nil
 }
 
-// MaintainTelegramSecrets refreshes the middle-proxy secret and config now and daily; onChange runs only when a file actually changed, since mtproto-proxy reads them once at start.
-func MaintainTelegramSecrets(ctx context.Context, onChange func()) {
+// MaintainTelegramSecrets refreshes the middle-proxy secret and config now and daily;
+// shouldRun skips network fetches when no local mtproto-proxy is active, and onChange runs only when a file changed.
+func MaintainTelegramSecrets(ctx context.Context, shouldRun func() bool, onChange func()) {
 	update := func() {
+		if shouldRun != nil && !shouldRun() {
+			return
+		}
 		changed := false
 		for _, f := range []struct{ url, path, marker string }{
 			{"https://core.telegram.org/getProxySecret", "/etc/mtproxy/proxy-secret", ""},
