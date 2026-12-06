@@ -94,7 +94,9 @@ type Info struct {
 	SingBoxVersion string `json:"singbox_version"`
 	// SingBoxImageVersion is the sing-box shipped with the container image; set when a volume copy shadows it.
 	SingBoxImageVersion string `json:"singbox_image_version,omitempty"`
-	// DohURL is the private DoH endpoint behind nginx; same secret family as the subscription URL.
+	// DoHEnabled reports whether CoreDNS and the private DoH endpoint are active.
+	DoHEnabled bool `json:"doh_enabled"`
+	// DohURL is the private DoH endpoint behind nginx; empty when DoH is disabled.
 	DohURL string `json:"doh_url"`
 }
 
@@ -422,6 +424,10 @@ func GetInfo(store *db.Store, opts setup.Options) (*Info, error) {
 			links.MTProtoFakeTLSSecret(settings.MTProtoRawSecret, settings.MTProtoTLSDomain))
 	}
 
+	dohURL := ""
+	if settings.DoHEnabled() {
+		dohURL = "https://" + settings.HTTPSHost() + settings.Transport.DoHPath()
+	}
 	return &Info{
 		Version:              config.Version,
 		Tag:                  settings.Tag,
@@ -443,7 +449,8 @@ func GetInfo(store *db.Store, opts setup.Options) (*Info, error) {
 		MTProtoURL:           mtprotoURL,
 		SingBoxVersion:       updater.CurrentVersion(opts.InstallDir),
 		SingBoxImageVersion:  updater.ImageVersion(),
-		DohURL:               "https://" + settings.HTTPSHost() + settings.Transport.DoHPath(),
+		DoHEnabled:           settings.DoHEnabled(),
+		DohURL:               dohURL,
 	}, nil
 }
 
@@ -562,6 +569,21 @@ func SetTLSPort(ctx context.Context, store *db.Store, opts setup.Options, port i
 		return 0, fmt.Errorf("rebuild configs: %w", err)
 	}
 	return applied, nil
+}
+
+// SetDoHEnabled turns CoreDNS and the nginx private DoH endpoint on or off.
+func SetDoHEnabled(ctx context.Context, store *db.Store, opts setup.Options, enabled bool) error {
+	value := ""
+	if !enabled {
+		value = "1"
+	}
+	if err := store.SetSetting("doh_disabled", value); err != nil {
+		return fmt.Errorf("save doh state: %w", err)
+	}
+	if err := setup.Reload(ctx); err != nil {
+		return fmt.Errorf("rebuild configs: %w", err)
+	}
+	return nil
 }
 
 // SetWebProxyEnabled turns the Telegram Web Proxy bridge (tproxy-server, mtproto-proxy, and nginx /?bridge=) on or off.

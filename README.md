@@ -43,7 +43,8 @@ routing is on), `2398` (plain `mtproto-proxy` backend for `tproxy-server` on
 
 The node also serves a **private DoH endpoint** at
 `https://<domain><transport-random-path>/dns-query` (printed by `raw info`,
-same random secret family as the subscription URLs). It is the operator's
+same random secret family as the subscription URLs; disable with
+`raw set-doh --off` on exit nodes to save RAM). It is the operator's
 reserve resolver: TLS terminates on the already-exposed 443, wrong paths are
 404 (banned by fail2ban), and the upstream chain round-robins plain 53
 foreign resolvers, so a wholesale ban of popular public DoH does not kill
@@ -115,6 +116,7 @@ raw rotate-sub phone --yes  # new subscription token for one client; the old URL
 raw set-protocols --protocols ...             # set active server transports
 raw set-client-protocols phone --protocols ... # explicit per-client allowlist (or --inherit)
 raw set-webproxy --off|--on                   # toggle Telegram Web Proxy bridge
+raw set-doh --off|--on                        # toggle CoreDNS and private DoH endpoint
 raw set-telegram-route --on|--off             # toggle Telegram cascade routing and WARP bypass
 raw set-webproxy-secrets <hex>...             # allow entry nodes' webproxy secrets on exit mtproto-proxy (--clear)
 raw set-upstream '<link>'...                  # cascade traffic through hy2:// or vless:// (--clear for direct)

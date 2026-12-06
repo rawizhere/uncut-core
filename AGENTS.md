@@ -98,6 +98,9 @@ sysctls, and swap. Host-level `ufw` and `fail2ban` live outside the container, h
 - Telegram Web Proxy: `raw set-webproxy --off` / `--on` (and TUI `Maintenance`)
   stops or starts `tproxy-server` + `mtproto-proxy` and removes or restores the
   `/?bridge=` nginx route while keeping `webproxy_secret` intact.
+- Private DoH: `raw set-doh --off` / `--on` stops or starts `coredns` and
+  removes or restores the nginx `/dns-query` route (useful on exit nodes to
+  save ~30-50 MiB RAM).
 - Cascade & Egress (also in TUI `15. Cascade & Egress`):
   - Cascade: `raw set-upstream '<link>' ['<link>'...]` sends client traffic
     from all sing-box inbounds (including AWG and MTProto FakeTLS) through

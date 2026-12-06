@@ -54,6 +54,16 @@ func mtprotoSpec(settings *config.Settings, logsDir string) supervisor.ProcessSp
 	}
 }
 
+func corednsSpec(logsDir string) supervisor.ProcessSpec {
+	return supervisor.ProcessSpec{
+		Name:    "coredns",
+		Command: "coredns",
+		Args:    []string{"-conf", "/etc/coredns/Corefile"},
+		Env:     []string{"GOMEMLIMIT=48MiB"},
+		LogPath: filepath.Join(logsDir, "coredns.log"),
+	}
+}
+
 func tproxySpec(opts setup.Options, logsDir string) supervisor.ProcessSpec {
 	return supervisor.ProcessSpec{
 		Name:    "tproxy-server",
@@ -113,14 +123,10 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 	if settings.WebProxyEnabled() {
 		sup.AddProcess(tproxySpec(opts, logsDir))
 	}
-	// CoreDNS serves the private DoH endpoint on loopback; nginx is the only client, so the endpoint adds no port on the node's face.
-	sup.AddProcess(supervisor.ProcessSpec{
-		Name:    "coredns",
-		Command: "coredns",
-		Args:    []string{"-conf", "/etc/coredns/Corefile"},
-		Env:     []string{"GOMEMLIMIT=48MiB"},
-		LogPath: filepath.Join(logsDir, "coredns.log"),
-	})
+	// CoreDNS serves the private DoH endpoint on loopback; exit nodes can disable it via raw set-doh --off to save RAM.
+	if settings.DoHEnabled() {
+		sup.AddProcess(corednsSpec(logsDir))
+	}
 
 	// rebuild is the one write path: commands reach it through /reload, the ACME loop after an issuance. It re-reads the settings, so the specs follow sync-ip, set-sni, set-protocols and set-webproxy.
 	var mu sync.Mutex
@@ -150,6 +156,13 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 			}
 		} else {
 			sup.RemoveProcess("tproxy-server")
+		}
+		if s.DoHEnabled() {
+			if sup.EnsureProcess(corednsSpec(logsDir)) && !slices.Contains(restart, "coredns") {
+				restart = append(restart, "coredns")
+			}
+		} else {
+			sup.RemoveProcess("coredns")
 		}
 		for _, name := range restart {
 			if err := sup.RestartProcess(name); err != nil {
@@ -195,7 +208,10 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 		}
 	})
 
-	go tproxy.MaintainTelegramSecrets(ctx, func() {
+	go tproxy.MaintainTelegramSecrets(ctx, func() bool {
+		_, active := sup.GetStatus()["mtproto-proxy"]
+		return active
+	}, func() {
 		if _, active := sup.GetStatus()["mtproto-proxy"]; !active {
 			return
 		}

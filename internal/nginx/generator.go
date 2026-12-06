@@ -32,6 +32,7 @@ type GeneratorOptions struct {
 	RealityServerName string
 	MTProtoTLSDomain  string
 	WebProxyEnabled   bool
+	DoHEnabled        bool
 }
 
 // conf.d always exists: the image installs nginx.org nginx.
@@ -135,6 +136,7 @@ func GenerateServerConfig(opts GeneratorOptions) string {
 		Upgrade:      active[string(config.ProtoVLESSHTTPUpgrade)],
 		GRPC:         active[string(config.ProtoVLESSGRPC)],
 		WebProxy:     opts.WebProxyEnabled,
+		DoH:          opts.DoHEnabled,
 		Cert:         certful,
 		Domain:       opts.Domain,
 		WebRoot:      opts.WebRoot,
@@ -165,14 +167,14 @@ var serverTemplate = template.Must(template.New("uncut").Parse(`{{if .XHTTP}}ups
     keepalive_timeout 360s;
 }
 
-{{end}}upstream doh_backend {
+{{end}}{{if .DoH}}upstream doh_backend {
     server 127.0.0.1:{{.Ports.DoH}};
     keepalive 16;
     keepalive_requests 10000;
     keepalive_timeout 120s;
 }
 
-{{if .WebProxy}}upstream tproxy_backend {
+{{end}}{{if .WebProxy}}upstream tproxy_backend {
     server 127.0.0.1:{{.TelegramPort}};
     keepalive 32;
     keepalive_requests 10000;
@@ -303,7 +305,7 @@ server {
         add_header Cache-Control "private, no-cache, no-store, must-revalidate" always;
     }
 
-    location = {{.DoHPath}} {
+{{if .DoH}}    location = {{.DoHPath}} {
         access_log off;
         limit_req zone={{.SubsZone}} burst=20 nodelay;
         proxy_pass http://doh_backend/dns-query;
@@ -312,7 +314,7 @@ server {
         proxy_buffering off;
     }
 
-{{if .XHTTP}}    location ^~ {{.XHTTPPath}} {
+{{end}}{{if .XHTTP}}    location ^~ {{.XHTTPPath}} {
         proxy_pass http://xhttp_backend;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -418,6 +420,7 @@ server {
 type serverData struct {
 	XHTTP, WS, Upgrade, GRPC bool
 	WebProxy                 bool
+	DoH                      bool
 	Cert                     bool
 	Domain                   string
 	WebRoot                  string

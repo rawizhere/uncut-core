@@ -217,6 +217,8 @@ type Settings struct {
 	WebProxySecret string `json:"webproxy_secret,omitempty"`
 	// WebProxyDisabled turns off tproxy-server, mtproto-proxy, and the nginx /?bridge= route while preserving WebProxySecret.
 	WebProxyDisabled bool `json:"webproxy_disabled,omitempty"`
+	// DoHDisabled turns off coredns and the nginx DoH endpoint to save ~30-50 MiB RAM on exit nodes.
+	DoHDisabled bool `json:"doh_disabled,omitempty"`
 	// WebProxyExtraSecrets holds additional 16-byte hex secrets accepted by mtproto-proxy (-S), e.g. from cascade entry nodes.
 	WebProxyExtraSecrets []string `json:"webproxy_extra_secrets,omitempty"`
 	// TelegramRoute toggles cascade-aware Telegram routing: on entry nodes, forces Telegram CIDRs/domains and Web Proxy through upstream; on WARP exit nodes, routes Telegram CIDRs/domains and cascaded webproxy direct (bypassing WARP).
@@ -263,6 +265,11 @@ func (s Settings) ExternalTLSPort() int {
 // WebProxyEnabled reports whether the Telegram Web Proxy bridge (tproxy-server) is enabled.
 func (s Settings) WebProxyEnabled() bool {
 	return !s.WebProxyDisabled
+}
+
+// DoHEnabled reports whether CoreDNS and the nginx private DoH endpoint are active.
+func (s Settings) DoHEnabled() bool {
+	return !s.DoHDisabled
 }
 
 // WebProxyCascaded reports whether tproxy-server forwards MTProto streams through sing-box upstream instead of a local mtproto-proxy.

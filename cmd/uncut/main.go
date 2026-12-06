@@ -83,6 +83,7 @@ func main() {
 	rootCmd.AddCommand(setProtocolsCmd())
 	rootCmd.AddCommand(setClientProtocolsCmd())
 	rootCmd.AddCommand(setWebProxyCmd())
+	rootCmd.AddCommand(setDoHCmd())
 	rootCmd.AddCommand(setTelegramRouteCmd())
 	rootCmd.AddCommand(setWebProxySecretsCmd())
 	rootCmd.AddCommand(setUpstreamCmd())
@@ -567,7 +568,11 @@ func infoCmd() *cobra.Command {
 			if info.SingBoxImageVersion != "" && info.SingBoxImageVersion != info.SingBoxVersion {
 				fmt.Printf("singbox image: %s (volume copy takes precedence; raw menu: switch)\n", info.SingBoxImageVersion)
 			}
-			fmt.Printf("doh:           %s\n", info.DohURL)
+			if info.DoHEnabled {
+				fmt.Printf("doh:           %s\n", info.DohURL)
+			} else {
+				fmt.Println("doh:           off (raw set-doh --on)")
+			}
 			return nil
 		},
 	}
@@ -801,6 +806,56 @@ func setWebProxyCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&on, "on", false, "enable Telegram Web Proxy")
 	cmd.Flags().BoolVar(&off, "off", false, "disable Telegram Web Proxy")
+	return cmd
+}
+
+func setDoHCmd() *cobra.Command {
+	var on, off bool
+	cmd := &cobra.Command{
+		Use:   "set-doh [on|off]",
+		Short: "Enable or disable CoreDNS and the private DoH endpoint",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if on && off {
+				return fmt.Errorf("pass either --on or --off, not both")
+			}
+			var enabled bool
+			switch {
+			case on:
+				if len(args) > 0 {
+					return fmt.Errorf("give the state either as an argument or with --on/--off, not both")
+				}
+				enabled = true
+			case off:
+				if len(args) > 0 {
+					return fmt.Errorf("give the state either as an argument or with --on/--off, not both")
+				}
+				enabled = false
+			case len(args) == 1:
+				switch strings.ToLower(strings.TrimSpace(args[0])) {
+				case "on", "enable", "true", "1":
+					enabled = true
+				case "off", "disable", "false", "0":
+					enabled = false
+				default:
+					return fmt.Errorf("expected on or off, got %q", args[0])
+				}
+			default:
+				return fmt.Errorf("pass on/off or --on/--off")
+			}
+			if err := nodeops.SetDoHEnabled(cmd.Context(), store, opts, enabled); err != nil {
+				return err
+			}
+			if enabled {
+				fmt.Println("Private DoH enabled: coredns and nginx /dns-query route are active")
+			} else {
+				fmt.Println("Private DoH disabled: coredns stopped and nginx /dns-query route removed")
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&on, "on", false, "enable CoreDNS and DoH endpoint")
+	cmd.Flags().BoolVar(&off, "off", false, "disable CoreDNS and DoH endpoint")
 	return cmd
 }
 

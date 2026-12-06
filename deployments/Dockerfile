@@ -93,6 +93,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN if [ -f /usr/lib/nginx/modules/ngx_stream_module.so ]; then \
         sed -i '1i load_module /usr/lib/nginx/modules/ngx_stream_module.so;' /etc/nginx/nginx.conf; \
     fi \
+    && sed -i '/^worker_processes/a worker_rlimit_nofile 8192;' /etc/nginx/nginx.conf \
+    && sed -i 's/worker_connections[[:space:]]*[0-9]\+;/worker_connections 4096;/' /etc/nginx/nginx.conf \
     && sed -i '/^http {/i include /etc/nginx/stream-conf.d/*.conf;\n' /etc/nginx/nginx.conf \
     && mkdir -p /etc/nginx/stream-conf.d
 

@@ -159,6 +159,7 @@ func Load(store *db.Store, opts Options) (config.Settings, error) {
 		MTProtoRawSecret:     get(store, "mtproto_raw_secret"),
 		WebProxySecret:       get(store, "webproxy_secret"),
 		WebProxyDisabled:     get(store, "webproxy_disabled") == "1",
+		DoHDisabled:          get(store, "doh_disabled") == "1",
 		WebProxyExtraSecrets: splitList(get(store, "webproxy_extra_secrets")),
 		TelegramRoute:        get(store, "telegram_route") == "1",
 		Upstream:             get(store, "upstream"),
@@ -376,6 +377,7 @@ func generatorOptions(settings config.Settings, opts Options) nginx.GeneratorOpt
 		RealityServerName: settings.RealityServerName,
 		MTProtoTLSDomain:  settings.MTProtoTLSDomain,
 		WebProxyEnabled:   settings.WebProxyEnabled(),
+		DoHEnabled:        settings.DoHEnabled(),
 	}
 }
 
