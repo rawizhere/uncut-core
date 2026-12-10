@@ -7,6 +7,7 @@ RAW=https://raw.githubusercontent.com/rawizhere/uncut-core/$REF/deployments
 HOP=${HOP:-20000:30000}
 AWGPORT=${AWGPORT:-45820}
 TLSPORT=${TLSPORT:-443}
+IGNOREIP=${IGNOREIP:-}
 LOGS=/opt/uncut/data/logs/nginx
 
 if [ "$(id -u)" != 0 ]; then
@@ -148,6 +149,9 @@ if [ "$SSH_PORT" != 22 ]; then
 	printf '[sshd]\nport = %s\n' "$SSH_PORT" > /etc/fail2ban/jail.d/sshd-port.local
 else
 	rm -f /etc/fail2ban/jail.d/sshd-port.local
+fi
+if [ -n "$IGNOREIP" ]; then
+	printf '[DEFAULT]\nignoreip = 127.0.0.1/8 ::1 %s\n' "$IGNOREIP" > /etc/fail2ban/jail.d/99-ignoreip.local
 fi
 systemctl enable fail2ban >/dev/null 2>&1
 systemctl restart fail2ban

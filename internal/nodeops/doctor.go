@@ -418,23 +418,44 @@ func checkEgress(ctx context.Context, settings config.Settings) Check {
 		return Check{Name: "egress " + via, Detail: detail + ", the node's own address", Fix: fix}
 	}
 	const probeBytes = 65536
-	start := time.Now()
-	pReq, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", probeBytes), nil)
-	if err != nil {
-		return Check{Name: "egress " + via, Detail: err.Error()}
+	probes := []struct {
+		url      string
+		rangeHdr string
+	}{
+		{url: fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", probeBytes)},
+		{url: "https://hel1-speed.hetzner.com/100MB.bin", rangeHdr: fmt.Sprintf("bytes=0-%d", probeBytes-1)},
 	}
-	pResp, err := client.Do(pReq)
-	if err != nil {
-		return Check{Name: "egress " + via, Detail: fmt.Sprintf("%s; 64KB probe failed: %v", detail, err), Fix: fix}
+	var lastFailure string
+	for _, probe := range probes {
+		start := time.Now()
+		pReq, err := http.NewRequestWithContext(ctx, http.MethodGet, probe.url, nil)
+		if err != nil {
+			return Check{Name: "egress " + via, Detail: err.Error()}
+		}
+		if probe.rangeHdr != "" {
+			pReq.Header.Set("Range", probe.rangeHdr)
+		}
+		pResp, err := client.Do(pReq)
+		if err != nil {
+			lastFailure = fmt.Sprintf("64KB probe failed: %v", err)
+			continue
+		}
+		if pResp.StatusCode != http.StatusOK && pResp.StatusCode != http.StatusPartialContent {
+			_ = pResp.Body.Close()
+			lastFailure = fmt.Sprintf("64KB probe HTTP %d", pResp.StatusCode)
+			continue
+		}
+		n, err := io.Copy(io.Discard, io.LimitReader(pResp.Body, probeBytes))
+		_ = pResp.Body.Close()
+		elapsed := time.Since(start)
+		if err != nil || n < probeBytes {
+			lastFailure = fmt.Sprintf("64KB probe stalled at %d B in %dms", n, elapsed.Milliseconds())
+			continue
+		}
+		if elapsed > 2*time.Second {
+			return Check{Name: "egress " + via, Detail: fmt.Sprintf("%s; 64KB probe slow (%dms > 2000ms)", detail, elapsed.Milliseconds()), Fix: fix}
+		}
+		return Check{Name: "egress " + via, Pass: true, Detail: fmt.Sprintf("%s, 64KB in %dms", detail, elapsed.Milliseconds())}
 	}
-	defer func() { _ = pResp.Body.Close() }()
-	n, err := io.Copy(io.Discard, io.LimitReader(pResp.Body, probeBytes))
-	elapsed := time.Since(start)
-	if err != nil || n < probeBytes {
-		return Check{Name: "egress " + via, Detail: fmt.Sprintf("%s; 64KB probe stalled at %d B in %dms", detail, n, elapsed.Milliseconds()), Fix: fix}
-	}
-	if elapsed > 2*time.Second {
-		return Check{Name: "egress " + via, Detail: fmt.Sprintf("%s; 64KB probe slow (%dms > 2000ms)", detail, elapsed.Milliseconds()), Fix: fix}
-	}
-	return Check{Name: "egress " + via, Pass: true, Detail: fmt.Sprintf("%s, 64KB in %dms", detail, elapsed.Milliseconds())}
+	return Check{Name: "egress " + via, Detail: fmt.Sprintf("%s; %s", detail, lastFailure), Fix: fix}
 }
