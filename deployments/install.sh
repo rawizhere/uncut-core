@@ -56,8 +56,25 @@ if ! docker compose version >/dev/null 2>&1; then
 	exit 1
 fi
 
-# The compose bind volumes need the device dirs before the first up.
+# The compose bind volumes need the device dirs and /etc/timezone before the first up (Ubuntu 26.04 omits /etc/timezone).
 mkdir -p "$DIR/data" "$DIR/install"
+if [ ! -f /etc/timezone ]; then
+	printf '%s\n' "$TZ" > /etc/timezone
+fi
+
+# Low-RAM VPSes need swap so a spike does not trigger the OOM killer.
+if [ -z "$(swapon --show --noheadings 2>/dev/null || true)" ] && [ ! -e /swapfile ]; then
+	AVAIL_MB=$(df -Pm / | awk 'NR==2{print $4}')
+	if [ -n "$AVAIL_MB" ] && [ "$AVAIL_MB" -ge 2048 ]; then
+		echo "==> creating 1G /swapfile"
+		if fallocate -l 1G /swapfile 2>/dev/null || dd if=/dev/zero of=/swapfile bs=1M count=1024 status=none; then
+			chmod 600 /swapfile
+			mkswap /swapfile >/dev/null
+			swapon /swapfile
+			grep -q '^/swapfile ' /etc/fstab 2>/dev/null || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+		fi
+	fi
+fi
 
 if ! command -v git >/dev/null 2>&1; then
 	if command -v apt-get >/dev/null 2>&1; then
@@ -87,9 +104,12 @@ else
 	echo "apt-get not found: set up ufw, the UDP 20000:30000 redirect and fail2ban by hand (see deployments/host.sh)" >&2
 fi
 
-# Best-effort sanity: the domain should resolve to this host's public address.
+# Best-effort sanity: the domain should resolve to this host's public IPv4 address.
 PUBIP=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null || true)
-DOMIP=$(getent hosts "$DOMAIN" 2>/dev/null | awk '{print $1; exit}' || true)
+DOMIP=$(getent ahostsv4 "$DOMAIN" 2>/dev/null | awk '{print $1; exit}' || true)
+if [ -z "$DOMIP" ]; then
+	DOMIP=$(getent hosts "$DOMAIN" 2>/dev/null | awk '{print $1; exit}' || true)
+fi
 if [ -n "$PUBIP" ] && [ -n "$DOMIP" ] && [ "$PUBIP" != "$DOMIP" ]; then
 	echo "WARNING: $DOMAIN resolves to $DOMIP but this host's address is $PUBIP" >&2
 fi
