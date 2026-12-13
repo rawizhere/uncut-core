@@ -109,6 +109,8 @@ raw daemon                  # the supervisor: sing-box, nginx, mtproto-proxy, tp
 raw version                 # print the binary version
 raw add phone               # add a client, prints its subscription URL
 raw list                    # clients with subscription URLs and disabled markers
+raw qr phone                # print a client's subscription URL as an ASCII QR code
+raw awg-conf router         # print a standard AmneziaWG .conf for routers and native clients
 raw disable phone           # turn a client off without losing UUID, AWG keys or sub token
 raw enable phone            # re-enable a disabled client
 raw del phone --yes         # remove a client and its subscription file
@@ -184,8 +186,9 @@ links never share a key. `raw info` prints both links.
   device and routes client traffic out through it, so the node's own IP does
   not appear as the exit. If WARP goes down, that traffic stops instead of
   falling back to direct. Sites in `ru-blocked-all` exit direct from the node,
-  and BitTorrent stays on WARP. An active upstream overrides WARP egress. Run
-  `raw set-egress --clear` to return to direct.
+  while BitTorrent and external IP-checker domains stay pinned to WARP so
+  IP-harvesting probes never see the node's own address. An active upstream
+  overrides WARP egress. Run `raw set-egress --clear` to return to direct.
 - **Telegram routing.** `raw set-telegram-route --on` / `--off` is off by
   default. On a cascade entry node, it pins Telegram CIDRs and domains to
   `upstream` before Russian bypass rules, stops local `mtproto-proxy`, and

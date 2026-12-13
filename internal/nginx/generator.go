@@ -100,6 +100,7 @@ func GenerateStreamConfig(opts GeneratorOptions) (string, error) {
 
 	body := `# SNI splitter: TCP 443 is fanned out by TLS server name. proxy_protocol preserves real client IPs for the https server while local strippers unwrap it for Reality and MTProto FakeTLS; UDP 443 stays with Hysteria2 - the stream module is TCP only.
 stream {
+    map_hash_bucket_size 64;
     map $ssl_preread_server_name $uncut_tls_backend {
 ` + mapBody.String() + `    }
 
@@ -181,7 +182,10 @@ var serverTemplate = template.Must(template.New("uncut").Parse(`{{if .XHTTP}}ups
     keepalive_timeout 120s;
 }
 
-{{end}}map $http_upgrade $connection_upgrade {
+{{end}}map_hash_bucket_size 64;
+server_names_hash_bucket_size 64;
+
+map $http_upgrade $connection_upgrade {
     default upgrade;
     ''      close;
 }
@@ -189,6 +193,12 @@ var serverTemplate = template.Must(template.New("uncut").Parse(`{{if .XHTTP}}ups
 map $status $log_probe {
     ~^4    1;
     default 0;
+}
+
+# Block messenger link-preview bots and crawlers from scraping subscription payloads.
+map $http_user_agent $sub_bot {
+    default 0;
+    ~*(vkShare|TelegramBot|WhatsApp|Viber|Discordbot|Slackbot|Twitterbot|facebookexternalhit|LinkedInBot|Yandex|Mail\.RU|Googlebot|bingbot|Applebot|Embedly|BitlyBot|SkypeUriPreview|Snapchat|Pinterest|crawler|spider|preview|bot\b) 1;
 }
 
 server {
@@ -295,6 +305,9 @@ server {
     }
 
     location ~ "{{.SubLocation}}" {
+        if ($sub_bot) {
+            return 404;
+        }
         access_log off;
         limit_req zone={{.SubsZone}} burst=20 nodelay;
         alias {{.SubsDir}}/$1;
