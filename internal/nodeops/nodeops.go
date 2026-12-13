@@ -38,6 +38,7 @@ type ClientView struct {
 	Protocols         []string `json:"protocols,omitempty"`
 	ProtocolsExplicit bool     `json:"protocols_explicit,omitempty"`
 	Disabled          bool     `json:"disabled,omitempty"`
+	Egress            string   `json:"egress,omitempty"`
 }
 
 // NewClientView renders one client; the subscription URL comes from the transport.
@@ -50,6 +51,7 @@ func NewClientView(c config.Client, domain string, l *transport.Transport) Clien
 		Protocols:         c.Protocols,
 		ProtocolsExplicit: c.ProtocolsExplicit,
 		Disabled:          c.Disabled,
+		Egress:            c.Egress,
 	}
 }
 
@@ -244,6 +246,21 @@ func SetClientDisabled(ctx context.Context, store *db.Store, opts setup.Options,
 		return nil, err
 	}
 	if _, err := core.SetClientDisabled(store, client.UUID, disabled); err != nil {
+		return nil, err
+	}
+	if err := setup.Reload(ctx); err != nil {
+		return nil, fmt.Errorf("rebuild configs: %w", err)
+	}
+	return clientViewAfter(ctx, store, opts, client.UUID)
+}
+
+// SetClientEgress sets a per-client egress override ("direct" to bypass node WARP egress, or "inherit"/"" to follow the node).
+func SetClientEgress(ctx context.Context, store *db.Store, opts setup.Options, name, egress string) (*ClientView, error) {
+	client, err := findClient(store, name)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := core.SetClientEgress(store, client.UUID, egress); err != nil {
 		return nil, err
 	}
 	if err := setup.Reload(ctx); err != nil {
