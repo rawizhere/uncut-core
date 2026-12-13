@@ -3,16 +3,12 @@ package nodeops
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/url"
-	"os"
-	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -21,7 +17,6 @@ import (
 	"github.com/rawizhere/uncut-core/internal/core"
 	"github.com/rawizhere/uncut-core/internal/db"
 	"github.com/rawizhere/uncut-core/internal/links"
-	"github.com/rawizhere/uncut-core/internal/qrcode"
 	"github.com/rawizhere/uncut-core/internal/setup"
 	"github.com/rawizhere/uncut-core/internal/singbox"
 	"github.com/rawizhere/uncut-core/internal/transport"
@@ -103,172 +98,6 @@ type Info struct {
 	DohURL string `json:"doh_url"`
 }
 
-// AddClient creates the client and rebuilds.
-func AddClient(ctx context.Context, store *db.Store, opts setup.Options, name string, protos []string) (*ClientView, error) {
-	if name == "" {
-		return nil, errors.New("client name is required")
-	}
-
-	settings, err := setup.Load(store, opts)
-	if err != nil {
-		return nil, err
-	}
-
-	// An operator-passed --protocols is an explicit allowlist; none is a default snapshot.
-	client, err := core.AddClient(store, name, protos)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := setup.Reload(ctx); err != nil {
-		return nil, fmt.Errorf("rebuild configs: %w", err)
-	}
-
-	view := NewClientView(*client, settings.HTTPSHost(), settings.Transport)
-	return &view, nil
-}
-
-// RotateSub replaces the client's subscription token and rebuilds; the old subscription URL dies.
-func RotateSub(ctx context.Context, store *db.Store, opts setup.Options, name string) (*ClientView, error) {
-	client, err := findClient(store, name)
-	if err != nil {
-		return nil, err
-	}
-
-	settings, err := setup.Load(store, opts)
-	if err != nil {
-		return nil, err
-	}
-
-	client, err = core.RotateClientSub(store, client.UUID)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := setup.Reload(ctx); err != nil {
-		return nil, fmt.Errorf("rebuild configs: %w", err)
-	}
-
-	view := NewClientView(*client, settings.HTTPSHost(), settings.Transport)
-	return &view, nil
-}
-
-// findClient resolves a client by exact name or UUID.
-func findClient(store *db.Store, name string) (*config.Client, error) {
-	clients, err := store.GetClients()
-	if err != nil {
-		return nil, err
-	}
-	for i := range clients {
-		if clients[i].Name == name || clients[i].UUID == name {
-			return &clients[i], nil
-		}
-	}
-	return nil, fmt.Errorf("client not found: %s", name)
-}
-
-// ClientQR renders the client's subscription URL and an ASCII QR code so operators can hand off subscriptions without sending links through messengers.
-func ClientQR(store *db.Store, opts setup.Options, name string) (subURL, qr string, err error) {
-	client, err := findClient(store, name)
-	if err != nil {
-		return "", "", err
-	}
-	settings, err := setup.Load(store, opts)
-	if err != nil {
-		return "", "", err
-	}
-	subURL = settings.Transport.SubURL(settings.HTTPSHost(), client.SubHash)
-	qr, err = qrcode.GenerateASCII(subURL)
-	if err != nil {
-		return "", "", fmt.Errorf("render qr: %w", err)
-	}
-	return subURL, qr, nil
-}
-
-// ClientAWGConf renders a standard AmneziaWG .conf file for the named client.
-func ClientAWGConf(store *db.Store, opts setup.Options, name string) (string, error) {
-	client, err := findClient(store, name)
-	if err != nil {
-		return "", err
-	}
-	settings, err := setup.Load(store, opts)
-	if err != nil {
-		return "", err
-	}
-	conf := core.GenerateAmneziaWGConf(*client, settings)
-	if conf == "" {
-		return "", fmt.Errorf("client %s has no AmneziaWG private key", client.Name)
-	}
-	return conf, nil
-}
-
-// SetClientProtocols makes an explicit allowlist: off stays off for the client.
-func SetClientProtocols(ctx context.Context, store *db.Store, opts setup.Options, name string, protocols []string) (*ClientView, error) {
-	sanitized, err := config.CleanProtocols(protocols)
-	if err != nil {
-		return nil, err
-	}
-	if len(sanitized) == 0 {
-		return nil, errors.New("at least one protocol is required; --inherit goes back to the server set")
-	}
-	client, err := findClient(store, name)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := core.UpdateClientProtocols(store, client.UUID, sanitized); err != nil {
-		return nil, err
-	}
-	if err := setup.Reload(ctx); err != nil {
-		return nil, fmt.Errorf("rebuild configs: %w", err)
-	}
-	return clientViewAfter(ctx, store, opts, client.UUID)
-}
-
-// InheritClientProtocols clears the explicit choice: the server's set flows again.
-func InheritClientProtocols(ctx context.Context, store *db.Store, opts setup.Options, name string) (*ClientView, error) {
-	client, err := findClient(store, name)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := core.InheritClientProtocols(store, client.UUID); err != nil {
-		return nil, err
-	}
-	if err := setup.Reload(ctx); err != nil {
-		return nil, fmt.Errorf("rebuild configs: %w", err)
-	}
-	return clientViewAfter(ctx, store, opts, client.UUID)
-}
-
-// SetClientDisabled disables or re-enables a client while preserving its UUID, AWG keys, and subscription token.
-func SetClientDisabled(ctx context.Context, store *db.Store, opts setup.Options, name string, disabled bool) (*ClientView, error) {
-	client, err := findClient(store, name)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := core.SetClientDisabled(store, client.UUID, disabled); err != nil {
-		return nil, err
-	}
-	if err := setup.Reload(ctx); err != nil {
-		return nil, fmt.Errorf("rebuild configs: %w", err)
-	}
-	return clientViewAfter(ctx, store, opts, client.UUID)
-}
-
-// SetClientEgress sets a per-client egress override ("direct" to bypass node WARP egress, or "inherit"/"" to follow the node).
-func SetClientEgress(ctx context.Context, store *db.Store, opts setup.Options, name, egress string) (*ClientView, error) {
-	client, err := findClient(store, name)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := core.SetClientEgress(store, client.UUID, egress); err != nil {
-		return nil, err
-	}
-	if err := setup.Reload(ctx); err != nil {
-		return nil, fmt.Errorf("rebuild configs: %w", err)
-	}
-	return clientViewAfter(ctx, store, opts, client.UUID)
-}
-
 // SetMTProtoTLSDomain enables FakeTLS with a third-party domain to impersonate (unique SNI, must answer 443); empty disables the branch.
 func SetMTProtoTLSDomain(ctx context.Context, store *db.Store, opts setup.Options, domain string) (string, error) {
 	domain = strings.ToLower(strings.TrimSpace(domain))
@@ -337,52 +166,6 @@ func SetRealitySNI(ctx context.Context, store *db.Store, opts setup.Options, hos
 		return "", fmt.Errorf("rebuild configs: %w", err)
 	}
 	return settings.Transport.Rev(), nil
-}
-
-func clientViewAfter(ctx context.Context, store *db.Store, opts setup.Options, uuid string) (*ClientView, error) {
-	client, err := store.GetClientByUUID(uuid)
-	if err != nil {
-		return nil, err
-	}
-	settings, err := setup.Load(store, opts)
-	if err != nil {
-		return nil, err
-	}
-	view := NewClientView(*client, settings.HTTPSHost(), settings.Transport)
-	return &view, nil
-}
-
-// DeleteClient removes the client by name or UUID, including its subscription files, and rebuilds the configs.
-func DeleteClient(ctx context.Context, store *db.Store, opts setup.Options, name string) error {
-	if name == "" {
-		return errors.New("client name or UUID is required")
-	}
-	client, err := findClient(store, name)
-	if err != nil {
-		return err
-	}
-	if err := core.DeleteClient(store, client.UUID); err != nil {
-		return err
-	}
-	return setup.Reload(ctx)
-}
-
-// ListClients returns the node's clients plus the fqdn and raw secret link builders need.
-func ListClients(ctx context.Context, store *db.Store, opts setup.Options) (*ClientList, error) {
-	settings, err := setup.Load(store, opts)
-	if err != nil {
-		return nil, err
-	}
-	clients, err := store.GetClients()
-	if err != nil {
-		return nil, err
-	}
-
-	out := &ClientList{Domain: settings.Domain, MTProtoRawSecret: settings.MTProtoRawSecret}
-	for _, c := range clients {
-		out.Clients = append(out.Clients, NewClientView(c, settings.HTTPSHost(), settings.Transport))
-	}
-	return out, nil
 }
 
 // SyncIP stores the node's public IPv4 (or a forced one) and rebuilds.
@@ -524,106 +307,6 @@ func RotatePaths(ctx context.Context, store *db.Store, opts setup.Options) (stri
 	return t.Rev(), nil
 }
 
-// SetProtocols replaces the server set; the explicit marker keeps the next daemon start from merging defaults back (which resurrected disabled ones).
-func SetProtocols(ctx context.Context, store *db.Store, opts setup.Options, protocols []string) ([]string, error) {
-	resolved, err := config.CleanProtocols(protocols)
-	if err != nil {
-		return nil, err
-	}
-	if len(resolved) == 0 {
-		return nil, errors.New("at least one protocol is required")
-	}
-
-	if err := store.SetSettings(map[string]string{"protocols": strings.Join(resolved, ","), "protocols_explicit": "true"}); err != nil {
-		return nil, fmt.Errorf("save protocols: %w", err)
-	}
-	if err := setup.Reload(ctx); err != nil {
-		return nil, fmt.Errorf("rebuild configs: %w", err)
-	}
-	return resolved, nil
-}
-
-// SetHysteria2Bandwidth stores the brutal-CC caps; zero values clear them back to BBR.
-func SetHysteria2Bandwidth(ctx context.Context, store *db.Store, opts setup.Options, up, down int) error {
-	kv := map[string]string{}
-	for key, val := range map[string]int{"hysteria2_up_mbps": up, "hysteria2_down_mbps": down} {
-		if val < 0 {
-			return fmt.Errorf("bandwidth must be >= 0")
-		}
-		kv[key] = ""
-		if val > 0 {
-			kv[key] = strconv.Itoa(val)
-		}
-	}
-	if err := store.SetSettings(kv); err != nil {
-		return fmt.Errorf("save bandwidth: %w", err)
-	}
-	if err := setup.Reload(ctx); err != nil {
-		return fmt.Errorf("rebuild configs: %w", err)
-	}
-	return nil
-}
-
-// SetHysteria2Obfs switches UDP 443 between the salamander layer and the h3 masquerade posture; an empty password clears obfs. Either side of the switch makes issued hy2 links stale until clients refresh their subscriptions.
-func SetHysteria2Obfs(ctx context.Context, store *db.Store, opts setup.Options, password string) error {
-	if strings.ContainsFunc(password, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
-		return fmt.Errorf("obfs password must be printable ASCII without spaces")
-	}
-	if len(password) > 128 {
-		return fmt.Errorf("obfs password is too long, 128 characters at most")
-	}
-	if err := store.SetSetting("hysteria2_obfs", password); err != nil {
-		return fmt.Errorf("save hysteria2 obfs: %w", err)
-	}
-	if err := setup.Reload(ctx); err != nil {
-		return fmt.Errorf("rebuild configs: %w", err)
-	}
-	return nil
-}
-
-// SetAmneziaWGPort stores the UDP listen port; 0 clears back to the default. The port is not a transport path, so subscriptions re-render but the rev holds.
-func SetAmneziaWGPort(ctx context.Context, store *db.Store, opts setup.Options, port int) error {
-	settings, err := setup.Load(store, opts)
-	if err != nil {
-		return err
-	}
-	value := ""
-	if port != 0 {
-		if err := config.ValidateAWGPortForHop(port, settings.Hysteria2HopPorts); err != nil {
-			return err
-		}
-		value = strconv.Itoa(port)
-	}
-	if err := store.SetSetting("awg_port", value); err != nil {
-		return fmt.Errorf("save awg port: %w", err)
-	}
-	if err := setup.Reload(ctx); err != nil {
-		return fmt.Errorf("rebuild configs: %w", err)
-	}
-	return nil
-}
-
-// SetTLSPort stores the external TCP port used in client links, subscriptions, DoH, and Telegram proxy URLs;
-// 0 or 443 resets to the default 443. Non-443 ports rely on a host iptables REDIRECT onto 443.
-func SetTLSPort(ctx context.Context, store *db.Store, opts setup.Options, port int) (int, error) {
-	value := ""
-	applied := config.DefaultTLSPort
-	if port != 0 && port != config.DefaultTLSPort {
-		if err := config.ValidateTLSPort(port); err != nil {
-			return 0, err
-		}
-		value = strconv.Itoa(port)
-		applied = port
-	}
-	if err := store.SetSetting("tls_port", value); err != nil {
-		return 0, fmt.Errorf("save tls port: %w", err)
-	}
-	if err := setup.Reload(ctx); err != nil {
-		return 0, fmt.Errorf("rebuild configs: %w", err)
-	}
-	return applied, nil
-}
-
 // SetDoHEnabled turns CoreDNS and the nginx private DoH endpoint on or off.
 func SetDoHEnabled(ctx context.Context, store *db.Store, opts setup.Options, enabled bool) error {
 	value := ""
@@ -741,77 +424,6 @@ func SetHysteria2HopPorts(ctx context.Context, store *db.Store, opts setup.Optio
 		return "", fmt.Errorf("rebuild configs: %w", err)
 	}
 	return value, nil
-}
-
-// SetCert installs a custom certificate after checking the key matches it and it covers the node domain, then has the daemon reload nginx and sing-box.
-func SetCert(ctx context.Context, store *db.Store, opts setup.Options, certData, keyData []byte) (string, error) {
-	settings, err := setup.Load(store, opts)
-	if err != nil {
-		return "", err
-	}
-	pair, err := tls.X509KeyPair(certData, keyData)
-	if err != nil {
-		return "", fmt.Errorf("certificate and key do not form a pair: %w", err)
-	}
-	if err := pair.Leaf.VerifyHostname(settings.Domain); err != nil {
-		return "", fmt.Errorf("certificate does not cover %s: %w", settings.Domain, err)
-	}
-
-	certsDir := opts.CertsDir()
-	if err := os.MkdirAll(certsDir, 0o755); err != nil {
-		return "", err
-	}
-	if err := config.WriteFileAtomic(filepath.Join(certsDir, settings.Domain+".crt"), certData, 0o644); err != nil {
-		return "", err
-	}
-	if err := config.WriteFileAtomic(filepath.Join(certsDir, settings.Domain+".key"), keyData, 0o600); err != nil {
-		return "", err
-	}
-	return settings.Domain, setup.Reload(ctx)
-}
-
-// SwitchSingbox installs a sing-box release and has the daemon restart onto it now; a reload alone keeps the old binary running.
-func SwitchSingbox(ctx context.Context, opts setup.Options, version string) error {
-	if err := updater.InstallSingboxVersion(ctx, version, filepath.Join(opts.InstallDir, "bin", "sing-box")); err != nil {
-		return err
-	}
-	return setup.Reload(ctx, "sing-box")
-}
-
-// ResetSingbox removes the volume-installed sing-box override and restarts onto the patched image binary.
-func ResetSingbox(ctx context.Context, opts setup.Options) (bool, error) {
-	removed, err := updater.ResetToImage(opts.InstallDir)
-	if err != nil {
-		return false, err
-	}
-	if removed {
-		if err := setup.Reload(ctx, "sing-box"); err != nil {
-			return true, err
-		}
-	}
-	return removed, nil
-}
-
-// ExportBackup snapshots the database to backup_<timestamp>.db in the data directory and returns its path.
-func ExportBackup(store *db.Store, opts setup.Options) (string, error) {
-	backupFile := filepath.Join(opts.DataDir, "backup_"+time.Now().Format("20060102_150405")+".db")
-	if err := store.Backup(backupFile); err != nil {
-		return "", fmt.Errorf("write backup: %w", err)
-	}
-	return backupFile, nil
-}
-
-// Backups lists the backup files ExportBackup left in the data directory.
-func Backups(opts setup.Options) ([]string, error) {
-	return filepath.Glob(filepath.Join(opts.DataDir, "backup_*.db"))
-}
-
-// ImportBackup replaces the node state with a backup's and rebuilds from it.
-func ImportBackup(ctx context.Context, store *db.Store, opts setup.Options, file string) error {
-	if err := store.Restore(file); err != nil {
-		return fmt.Errorf("restore database: %w", err)
-	}
-	return setup.Reload(ctx)
 }
 
 func egressMode(s config.Settings) string {

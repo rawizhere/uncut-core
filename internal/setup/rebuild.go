@@ -1,0 +1,156 @@
+package setup
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+
+	"github.com/rawizhere/uncut-core/internal/config"
+	"github.com/rawizhere/uncut-core/internal/db"
+	"github.com/rawizhere/uncut-core/internal/nginx"
+	"github.com/rawizhere/uncut-core/internal/singbox"
+	"github.com/rawizhere/uncut-core/internal/tproxy"
+	"github.com/rawizhere/uncut-core/internal/updater"
+)
+
+type Snapshot struct {
+	Settings config.Settings
+	Clients  []config.Client
+	revision []byte
+	applied  []byte
+}
+
+func (s Snapshot) Applied() bool { return bytes.Equal(s.revision, s.applied) }
+
+func ReadSnapshot(ctx context.Context, store *db.Store, opts Options) (Snapshot, error) {
+	values, clients, err := store.Snapshot(ctx)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	s, err := parseSettings(values, opts)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	cert := sha256.New()
+	for _, ext := range []string{".crt", ".key"} {
+		data, err := os.ReadFile(filepath.Join(opts.CertsDir(), s.Domain+ext))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return Snapshot{}, err
+		}
+		cert.Write(fmt.Appendf(nil, "%s:%d:", ext, len(data)))
+		cert.Write(data)
+	}
+	state := sha256.New()
+	if err := json.NewEncoder(state).Encode([]any{values, clients}); err != nil {
+		return Snapshot{}, err
+	}
+	applied, err := os.ReadFile(filepath.Join(opts.DataDir, "applied.rev"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return Snapshot{}, err
+	}
+	return Snapshot{Settings: s, Clients: clients, revision: fmt.Appendf(nil, "%x %x\n", cert.Sum(nil), state.Sum(nil)), applied: applied}, nil
+}
+
+type Changes struct{ SingBox, Nginx, TProxy bool }
+type Activate func(config.Settings, Changes) error
+
+func RebuildAll(ctx context.Context, store *db.Store, opts Options, force Changes, activate Activate, restore func() error) error {
+	snap, err := ReadSnapshot(ctx, store, opts)
+	if err != nil {
+		return err
+	}
+	s := snap.Settings
+	sb, err := singbox.GenerateConfig(s, snap.Clients)
+	if err != nil {
+		return fmt.Errorf("render sing-box: %w", err)
+	}
+	ng, err := nginx.Files(generatorOptions(s, opts))
+	if err != nil {
+		return fmt.Errorf("render nginx: %w", err)
+	}
+	var tp map[string][]byte
+	if s.WebProxyEnabled() {
+		tp, err = tproxy.Files(opts.InstallDir, s.Domain, s.WebProxySecret, s.WebProxyBackend(), tproxy.DefaultPublicDir)
+		if err != nil {
+			return fmt.Errorf("render tproxy: %w", err)
+		}
+	}
+	path := filepath.Join(opts.InstallDir, "config.json")
+	plan := rendered{
+		force:    force,
+		checkAll: restore == nil,
+		sb:       map[string][]byte{path: sb}, ng: ng, tp: tp,
+		checkSB: func() error { return run(ctx, updater.SingBoxBin(opts.InstallDir), "check", "-c", path) },
+		checkNG: func() error { return run(ctx, "nginx", "-t") },
+	}
+	return plan.commit(snap, opts, activate, restore)
+}
+
+type rendered struct {
+	force            Changes
+	checkAll         bool
+	sb, ng, tp       map[string][]byte
+	checkSB, checkNG func() error
+}
+
+func (p rendered) commit(snap Snapshot, opts Options, activate Activate, restore func() error) (err error) {
+	var files journal
+	started := false
+	defer func() {
+		if err == nil {
+			return
+		}
+		err = errors.Join(err, files.rollback())
+		if started && restore != nil {
+			if e := restore(); e != nil {
+				err = errors.Join(err, fmt.Errorf("restore services: %w", e))
+			}
+		}
+	}()
+	sb, err := files.write(p.sb, 0600)
+	if err != nil {
+		return err
+	}
+	ng, err := files.write(p.ng, 0644)
+	if err != nil {
+		return err
+	}
+	tp, err := files.write(p.tp, 0600)
+	if err != nil {
+		return err
+	}
+	cert, _, _ := bytes.Cut(snap.revision, []byte(" "))
+	prev, _, _ := bytes.Cut(snap.applied, []byte(" "))
+	tlsChanged := !bytes.Equal(cert, prev)
+	sb = sb || tlsChanged || p.force.SingBox
+	ng = ng || tlsChanged || p.force.Nginx
+	if sb || p.checkAll {
+		if err = p.checkSB(); err != nil {
+			return fmt.Errorf("check sing-box: %w", err)
+		}
+	}
+	if ng || p.checkAll {
+		if err = p.checkNG(); err != nil {
+			return fmt.Errorf("check nginx: %w", err)
+		}
+	}
+	started = true
+	changes := Changes{SingBox: sb, Nginx: ng, TProxy: tp || p.force.TProxy}
+	if err = activate(snap.Settings, changes); err != nil {
+		return fmt.Errorf("activate services: %w", err)
+	}
+	if err = files.publish(snap.Settings, snap.Clients); err != nil {
+		return fmt.Errorf("publish subscriptions: %w", err)
+	}
+	if err = files.replace(filepath.Join(opts.DataDir, "applied.rev"), snap.revision, 0600); err != nil {
+		return err
+	}
+	slog.Info("Applied configuration", "clients", len(snap.Clients), "files_changed", len(files), "sing_box_changed", changes.SingBox, "nginx_changed", changes.Nginx)
+	return nil
+}

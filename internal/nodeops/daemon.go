@@ -110,78 +110,57 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 	_ = os.MkdirAll(logsDir, 0o755)
 
 	sup := supervisor.New()
-	sup.AddProcess(singboxSpec(&settings, opts, logsDir))
-	sup.AddProcess(supervisor.ProcessSpec{
-		Name:    "nginx",
-		Command: "nginx",
-		Args:    []string{"-g", "daemon off;"},
-	})
-	// The FakeTLS branch is sing-box's mtproxy inbound, applied by the sing-box reload; these two only serve the Telegram web proxy bridge.
-	if settings.LocalMTProtoEnabled() {
-		sup.AddProcess(mtprotoSpec(&settings, logsDir))
+	var next config.Settings
+	start := func(s config.Settings, _ setup.Changes) error {
+		next = s
+		register(sup, s, opts, logsDir)
+		sup.StartAll()
+		return ready(ctx, sup, singboxSpec(&s, opts, logsDir).ProbeAddr)
 	}
-	if settings.WebProxyEnabled() {
-		sup.AddProcess(tproxySpec(opts, logsDir))
+	initialErr := setup.RebuildAll(ctx, store, opts, setup.Changes{}, start, nil)
+	if initialErr == nil {
+		settings = next
+	} else {
+		slog.Error("Initial apply failed, starting with configs on disk", "error", initialErr)
+		sup.StopAll()
+		sup = supervisor.New()
+		register(sup, settings, opts, logsDir)
+		sup.StartAll()
 	}
-	// CoreDNS serves the private DoH endpoint on loopback; exit nodes can disable it via raw set-doh --off to save RAM.
-	if settings.DoHEnabled() {
-		sup.AddProcess(corednsSpec(logsDir))
-	}
+	defer sup.StopAll()
 
-	// rebuild is the one write path: commands reach it through /reload, the ACME loop after an issuance. It re-reads the settings, so the specs follow sync-ip, set-sni, set-protocols and set-webproxy.
 	var mu sync.Mutex
-	rebuild := func(ctx context.Context, restart []string) error {
+	retryAll := initialErr != nil
+	rebuild := func(ctx context.Context, restart []string, force bool) error {
 		mu.Lock()
 		defer mu.Unlock()
-		if err := setup.RebuildAll(ctx, store, sup, opts); err != nil {
-			return err
+		requested := setup.Changes{
+			SingBox: force || retryAll || slices.Contains(restart, "sing-box"),
+			Nginx:   force || retryAll,
+			TProxy:  force || retryAll || slices.Contains(restart, "tproxy-server"),
 		}
-		s, err := setup.Load(store, opts)
-		if err != nil {
-			return err
+		var next config.Settings
+		activate := func(s config.Settings, changes setup.Changes) error {
+			next = s
+			return reconcile(ctx, sup, s, opts, logsDir, changes, restart)
 		}
-		if sup.Respec(singboxSpec(&s, opts, logsDir)) && !slices.Contains(restart, "sing-box") {
-			restart = append(restart, "sing-box")
+		restore := func() error {
+			rollbackCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			return reconcile(rollbackCtx, sup, settings, opts, logsDir, setup.Changes{SingBox: true, Nginx: true, TProxy: true}, nil)
 		}
-		if s.LocalMTProtoEnabled() {
-			if sup.EnsureProcess(mtprotoSpec(&s, logsDir)) && !slices.Contains(restart, "mtproto-proxy") {
-				restart = append(restart, "mtproto-proxy")
-			}
-		} else {
-			sup.RemoveProcess("mtproto-proxy")
+		if err := setup.RebuildAll(ctx, store, opts, requested, activate, restore); err != nil {
+			retryAll = true
+			return fmt.Errorf("configuration not applied, SQLite changes remain saved: %w", err)
 		}
-		if s.WebProxyEnabled() {
-			if sup.EnsureProcess(tproxySpec(opts, logsDir)) && !slices.Contains(restart, "tproxy-server") {
-				restart = append(restart, "tproxy-server")
-			}
-		} else {
-			sup.RemoveProcess("tproxy-server")
-		}
-		if s.DoHEnabled() {
-			if sup.EnsureProcess(corednsSpec(logsDir)) && !slices.Contains(restart, "coredns") {
-				restart = append(restart, "coredns")
-			}
-		} else {
-			sup.RemoveProcess("coredns")
-		}
-		for _, name := range restart {
-			if err := sup.RestartProcess(name); err != nil {
-				return err
-			}
-		}
+		settings = next
+		retryAll = false
 		return nil
 	}
 
-	// The first pass renders only; a failed check keeps the configs on disk instead of taking the whole node down.
-	if err := setup.RebuildAll(ctx, store, nil, opts); err != nil {
-		slog.Error("Initial render failed, starting with the configs on disk", "error", err)
-	}
-
-	sup.StartAll()
-	defer sup.StopAll()
-
 	// Bridge failure modes look identical from outside; this logs which.
 	if settings.WebProxyEnabled() {
+		settings := settings
 		go func() {
 			if err := tproxy.CheckBridge(ctx, settings.Domain, settings.WebProxySecret); err != nil {
 				slog.Warn("Telegram bridge self-check failed", "error", err)
@@ -195,6 +174,8 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 		}()
 	}
 
+	initialDomain := settings.Domain
+
 	go acme.Maintain(ctx, func() (*acme.Manager, error) {
 		s, err := setup.Load(store, opts)
 		if err != nil {
@@ -203,7 +184,7 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 		return acme.New(s.Domain, s.Email, opts.CertsDir(), opts.WebRoot), nil
 	}, func() {
 		// The ssl server and the hysteria2 inbound exist only once a cert does.
-		if err := rebuild(ctx, nil); err != nil {
+		if err := rebuild(ctx, nil, false); err != nil {
 			slog.Warn("Failed to rebuild configs after certificate issuance", "error", err)
 		}
 	})
@@ -224,14 +205,14 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 
 	go serveControl(ctx, sup, rebuild)
 
-	slog.Info("Uncut Core daemon started successfully", "timezone", appCfg.Timezone, "domain", settings.Domain)
+	slog.Info("Uncut Core daemon started successfully", "timezone", appCfg.Timezone, "domain", initialDomain)
 	<-ctx.Done()
 	slog.Info("Shutting down daemon...")
 	return nil
 }
 
 // serveControl is the loopback listener: /healthz for probes, POST /reload for the commands that changed the store.
-func serveControl(ctx context.Context, sup *supervisor.Supervisor, rebuild func(context.Context, []string) error) {
+func serveControl(ctx context.Context, sup *supervisor.Supervisor, rebuild func(context.Context, []string, bool) error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		status := sup.GetStatus()
@@ -259,7 +240,7 @@ func serveControl(ctx context.Context, sup *supervisor.Supervisor, rebuild func(
 		if v := r.URL.Query().Get("restart"); v != "" {
 			restart = strings.Split(v, ",")
 		}
-		if err := rebuild(r.Context(), restart); err != nil {
+		if err := rebuild(r.Context(), restart, r.URL.Query().Get("force") == "1"); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -277,4 +258,107 @@ func serveControl(ctx context.Context, sup *supervisor.Supervisor, rebuild func(
 		_ = server.Shutdown(context.Background())
 	}()
 	_ = server.ListenAndServe()
+}
+
+func register(sup *supervisor.Supervisor, settings config.Settings, opts setup.Options, logsDir string) {
+	sup.AddProcess(singboxSpec(&settings, opts, logsDir))
+	sup.AddProcess(supervisor.ProcessSpec{
+		Name:    "nginx",
+		Command: "nginx",
+		Args:    []string{"-g", "daemon off;"},
+	})
+	// The FakeTLS branch is sing-box's mtproxy inbound, applied by the sing-box reload; these two only serve the Telegram web proxy bridge.
+	if settings.LocalMTProtoEnabled() {
+		sup.AddProcess(mtprotoSpec(&settings, logsDir))
+	}
+	if settings.WebProxyEnabled() {
+		sup.AddProcess(tproxySpec(opts, logsDir))
+	}
+	// CoreDNS serves the private DoH endpoint on loopback; exit nodes can disable it via raw set-doh --off to save RAM.
+	if settings.DoHEnabled() {
+		sup.AddProcess(corednsSpec(logsDir))
+	}
+}
+
+func reconcile(ctx context.Context, sup *supervisor.Supervisor, s config.Settings, opts setup.Options, logsDir string, changes setup.Changes, restart []string) error {
+	wasRunning := sup.GetStatus()
+	if sup.Respec(singboxSpec(&s, opts, logsDir)) && !slices.Contains(restart, "sing-box") {
+		restart = append(restart, "sing-box")
+	}
+	if s.LocalMTProtoEnabled() {
+		if sup.EnsureProcess(mtprotoSpec(&s, logsDir)) && !slices.Contains(restart, "mtproto-proxy") {
+			restart = append(restart, "mtproto-proxy")
+		}
+	} else {
+		sup.RemoveProcess("mtproto-proxy")
+	}
+	if s.WebProxyEnabled() {
+		if sup.EnsureProcess(tproxySpec(opts, logsDir)) && !slices.Contains(restart, "tproxy-server") {
+			restart = append(restart, "tproxy-server")
+		}
+	} else {
+		sup.RemoveProcess("tproxy-server")
+	}
+	if s.DoHEnabled() {
+		if sup.EnsureProcess(corednsSpec(logsDir)) && !slices.Contains(restart, "coredns") {
+			restart = append(restart, "coredns")
+		}
+	} else {
+		sup.RemoveProcess("coredns")
+	}
+
+	if changes.TProxy && s.WebProxyEnabled() && wasRunning["tproxy-server"] && !slices.Contains(restart, "tproxy-server") {
+		restart = append(restart, "tproxy-server")
+	}
+	if changes.SingBox && !slices.Contains(restart, "sing-box") {
+		if err := sup.ReloadSingBox(); err != nil {
+			slog.Warn("sing-box reload failed, restarting", "error", err)
+			restart = append(restart, "sing-box")
+		}
+	}
+	for _, name := range restart {
+		if err := sup.RestartProcess(name); err != nil {
+			return err
+		}
+	}
+	if changes.Nginx {
+		if err := sup.ReloadNginx(); err != nil {
+			return fmt.Errorf("reload nginx: %w", err)
+		}
+	}
+	return ready(ctx, sup, singboxSpec(&s, opts, logsDir).ProbeAddr)
+}
+
+func ready(ctx context.Context, sup *supervisor.Supervisor, addr string) error {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	var last error
+	for {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for services (%v): %w", last, ctx.Err())
+		case <-ticker.C:
+		}
+		last = nil
+		for name, running := range sup.GetStatus() {
+			if !running {
+				last = fmt.Errorf("%s is down", name)
+				break
+			}
+		}
+		if last != nil {
+			continue
+		}
+		if addr == "" {
+			return nil
+		}
+		conn, err := (&net.Dialer{Timeout: time.Second}).DialContext(ctx, "tcp", addr)
+		if err == nil {
+			_ = conn.Close()
+			return nil
+		}
+		last = err
+	}
 }

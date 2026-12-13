@@ -1,0 +1,232 @@
+package setup
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/rawizhere/uncut-core/internal/config"
+	"github.com/rawizhere/uncut-core/internal/db"
+	"github.com/rawizhere/uncut-core/internal/transport"
+)
+
+func fixture(t testing.TB, n int) (Snapshot, Options, rendered) {
+	t.Helper()
+	root := t.TempDir()
+	opts := DefaultOptions(root, root)
+	opts.SubsDir = t.TempDir()
+	snap := Snapshot{
+		Settings: config.Settings{
+			Domain: "example.org", Transport: transport.Generate(),
+			SubsDir: opts.SubsDir, Protocols: []string{string(config.ProtoVLESSWS)},
+		},
+		revision: []byte("cert new"), applied: []byte("cert old"),
+	}
+	for i := range n {
+		name := fmt.Sprintf("client%d", i)
+		snap.Clients = append(snap.Clients, config.Client{Name: name, SubHash: name, UUID: name})
+	}
+	ok := func() error { return nil }
+	plan := rendered{
+		sb:      map[string][]byte{filepath.Join(root, "sb"): []byte("new")},
+		ng:      map[string][]byte{filepath.Join(root, "ng"): []byte("new")},
+		checkSB: ok, checkNG: ok,
+	}
+	return snap, opts, plan
+}
+
+func TestRollback(t *testing.T) {
+	for _, stage := range []string{"nginx", "activate", "publish", "revision"} {
+		t.Run(stage, func(t *testing.T) {
+			snap, opts, p := fixture(t, 1)
+			sb := filepath.Join(opts.DataDir, "sb")
+			old := filepath.Join(opts.SubsDir, "old")
+			sub := filepath.Join(opts.SubsDir, "client0")
+			for _, path := range []string{sb, old} {
+				if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			failure := errors.New("failed")
+			switch stage {
+			case "nginx":
+				p.checkNG = func() error { return failure }
+			case "publish":
+				snap.Clients = append(snap.Clients, snap.Clients[0])
+			case "revision":
+				if err := os.Mkdir(filepath.Join(opts.DataDir, "applied.rev"), 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			activated, restored := false, false
+			activate := func(config.Settings, Changes) error {
+				activated = true
+				if _, err := os.Stat(sub); !os.IsNotExist(err) {
+					t.Fatal("subscription published before activation")
+				}
+				if stage == "activate" {
+					return failure
+				}
+				return nil
+			}
+			restore := func() error {
+				restored = true
+				data, err := os.ReadFile(sb)
+				if err != nil || string(data) != "old" {
+					t.Fatal("services restored before files")
+				}
+				return nil
+			}
+			err := p.commit(snap, opts, activate, restore)
+			if err == nil || activated != (stage != "nginx") || restored != activated {
+				t.Fatalf("err=%v activated=%t restored=%t", err, activated, restored)
+			}
+			for _, path := range []string{sb, old} {
+				data, err := os.ReadFile(path)
+				if err != nil || string(data) != "old" {
+					t.Fatalf("lost previous file %s", path)
+				}
+			}
+			for _, path := range []string{sub, filepath.Join(opts.DataDir, "ng")} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Fatalf("unexpected file %s", path)
+				}
+			}
+		})
+	}
+}
+
+func TestReapply(t *testing.T) {
+	snap, opts, p := fixture(t, 1)
+	var got Changes
+	activate := func(_ config.Settings, c Changes) error { got = c; return nil }
+	commit := func() {
+		t.Helper()
+		if err := p.commit(snap, opts, activate, func() error { return nil }); err != nil {
+			t.Fatal(err)
+		}
+		snap.applied = snap.revision
+	}
+	commit()
+	if !got.Nginx || !got.SingBox {
+		t.Fatal(got)
+	}
+	path := filepath.Join(opts.SubsDir, "client0")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit()
+	after, err := os.Stat(path)
+	if err != nil || !os.SameFile(before, after) || got != (Changes{}) {
+		t.Fatal("unchanged rebuild wrote subscriptions or requested reload")
+	}
+	p.force = Changes{SingBox: true}
+	commit()
+	if got != (Changes{SingBox: true}) {
+		t.Fatal("explicit restart lost", got)
+	}
+	p.force = Changes{}
+	snap.revision = []byte("renewed new")
+	commit()
+	if !got.Nginx || !got.SingBox {
+		t.Fatal("TLS renewal skipped")
+	}
+}
+
+func TestSnapshotDuringApply(t *testing.T) {
+	_, opts, p := fixture(t, 0)
+	store, err := db.New(filepath.Join(opts.DataDir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+	if err := store.SetSetting("domain", "example.org"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveTransport(store, transport.Generate()); err != nil {
+		t.Fatal(err)
+	}
+	read := func() Snapshot {
+		snap, err := ReadSnapshot(t.Context(), store, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snap
+	}
+	if err := p.commit(read(), opts, func(config.Settings, Changes) error { return nil }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if !read().Applied() {
+		t.Fatal("expected current revision")
+	}
+	if err := os.MkdirAll(opts.CertsDir(), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(opts.CertsDir(), "example.org.crt"), []byte("renewed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if read().Applied() {
+		t.Fatal("certificate change not detected")
+	}
+	activate := func(_ config.Settings, changes Changes) error {
+		if !changes.SingBox || !changes.Nginx {
+			t.Fatal("missing TLS reload")
+		}
+		return store.AddClient(config.Client{Name: "late", UUID: "later", SubHash: "late"})
+	}
+	if err := p.commit(read(), opts, activate, nil); err != nil {
+		t.Fatal(err)
+	}
+	if snap := read(); snap.Applied() || len(snap.Clients) != 1 {
+		t.Fatal("later change must be pending")
+	}
+	if _, err := os.Stat(filepath.Join(opts.SubsDir, "late")); !os.IsNotExist(err) {
+		t.Fatal("mixed snapshots")
+	}
+}
+
+func TestPublishCreatesSubsDir(t *testing.T) {
+	snap, opts, p := fixture(t, 1)
+	missing := filepath.Join(t.TempDir(), "nested", "subs")
+	opts.SubsDir = missing
+	snap.Settings.SubsDir = missing
+
+	if err := p.commit(snap, opts, func(config.Settings, Changes) error { return nil }, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(missing, "client0")); err != nil {
+		t.Fatalf("expected subscription file in created SubsDir: %v", err)
+	}
+}
+
+func BenchmarkSubscriptions(b *testing.B) {
+	for _, n := range []int{100, 1000} {
+		for _, change := range []bool{false, true} {
+			b.Run(fmt.Sprintf("clients=%d/change=%t", n, change), func(b *testing.B) {
+				snap, _, _ := fixture(b, n)
+				var j journal
+				if err := j.publish(snap.Settings, snap.Clients); err != nil {
+					b.Fatal(err)
+				}
+				writes := 0
+				for b.Loop() {
+					if change {
+						snap.Clients[0].Name += "x"
+						if len(snap.Clients[0].Name) > 8 {
+							snap.Clients[0].Name = "client0"
+						}
+					}
+					j = j[:0]
+					if err := j.publish(snap.Settings, snap.Clients); err != nil {
+						b.Fatal(err)
+					}
+					writes += len(j)
+				}
+				b.ReportMetric(float64(writes)/float64(b.N), "writes/op")
+			})
+		}
+	}
+}

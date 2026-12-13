@@ -7,8 +7,14 @@ self-renewing TLS.
 
 Handing this repository to an agent? Point it at AGENTS.md first.
 
-State lives in one SQLite file on the host, and all configuration changes go
-through `raw` on that host.
+SQLite holds node settings and clients. The install volume holds TLS material,
+the generated service files and an optional sing-box binary override. nginx
+serves generated subscriptions from the container filesystem.
+
+Run the examples below inside the container. From the host, use
+`docker exec uncut-node raw doctor` or `docker exec -it uncut-node raw menu`.
+The [operations guide](deployments/OPERATIONS.md) includes a destructive
+clean-install procedure. Skip that cleanup when updating an existing node.
 
 ## How it fits together
 
@@ -50,8 +56,10 @@ reserve resolver: TLS terminates on the already-exposed 443, wrong paths are
 foreign resolvers, so a wholesale ban of popular public DoH does not kill
 it as long as plain DNS reaches them.
 
-The node publishes nothing: no landing page, no health endpoint, no API
-document; an unknown path gets nginx's stock 404. Unauthenticated HTTP/3
+The public listener has no landing page or health API. Unknown paths get
+nginx's stock 404. Subscription requests skip access logging and use a rate
+limit. Known preview bots and crawlers receive 404. Treat the URL as a
+credential even when a messenger preview fails. Unauthenticated HTTP/3
 probes on UDP 443 get the same stock 404, through the Hysteria2 masquerade;
 the masquerade is not rendered when a salamander obfs password is set,
 because obfs hides the HTTP layer entirely.
@@ -69,9 +77,14 @@ curl -fsSL https://raw.githubusercontent.com/rawizhere/uncut-core/main/deploymen
 # roles:    --upstream '<hy2:// or vless:// link>' (repeatable)  --egress warp
 ```
 
-Manual path, when you want to read every step:
+The installer rewrites `deployments/.env` and runs `host.sh` on apt-based
+hosts. Review local overrides before rerunning it. Production Compose uses
+host networking and binds two existing host directories. For a manual
+installation, review `deployments/host.sh` and prepare the host, then run
+these commands from the repository root.
 
 ```bash
+sudo mkdir -p /opt/uncut/data /opt/uncut/install
 cp deployments/.env.example deployments/.env
 $EDITOR deployments/.env          # DOMAIN and EMAIL are the only required values
 docker compose -f deployments/docker-compose.yml up -d
@@ -86,10 +99,27 @@ On first boot the node generates its relay keys, relay credentials, random
 transport paths and proxy secrets, and seeds a client named `admin` (set
 `CLIENTS` to a comma-separated list to seed different names).
 
+### Environment and persistence
+
+| Variable | When it takes effect |
+|---|---|
+| `DOMAIN`, `CLIENTS` | Initial domain and client seed. Restarting preserves later changes and deleted clients. |
+| `BANDWIDTH` | Seeds missing Hysteria2 up/down limits, default 500 Mbps each. |
+| `EMAIL`, `TAG` | Nonempty values update SQLite at daemon startup. |
+| `LOG_LEVEL`, `SINGBOX_LOG_LEVEL` | Separate log levels for raw and sing-box, defaulting to info and warn. |
+| `TZ` | Defaults to Europe/Moscow. |
+
+The image builds sing-box Extended with the local sing-vmess mux fix.
+`raw singbox-version <ver>` installs an upstream binary on the persistent
+volume. That override survives image updates and lacks the image patch.
+`raw singbox-version --reset` selects the image binary again.
+
 ## Certificates
 
-Issuance runs in the daemon and renews 30 days before expiry. Let's Encrypt is
-the only CA; the challenge is HTTP-01, so port 80 must stay open. On first
+The daemon renews certificates in the last third of their lifetime (30 days
+for a 90-day certificate). Automatic issuance uses Let's Encrypt HTTP-01 and
+requires port 80. Installing a custom certificate leaves this renewal loop active.
+On first
 boot the nginx render omits the ssl server, and the sing-box render omits the
 UDP relay, until the first certificate lands (HTTP-01 needs nginx up; both
 need the cert). The TLS relay needs no certificate and works meanwhile. To
@@ -107,7 +137,8 @@ raw renew-cert        # force a renewal now
 raw menu                    # interactive administration menu
 raw daemon                  # the supervisor: sing-box, nginx, mtproto-proxy, tproxy, coredns
 raw version                 # print the binary version
-raw add phone               # add a client, prints its subscription URL
+raw add phone               # inherit active protocols and print a subscription URL
+raw add tablet --protocols vless-ws,hysteria2 # explicit allowlist
 raw list                    # clients with subscription URLs and disabled markers
 raw qr phone                # print a client's subscription URL as an ASCII QR code
 raw awg-conf router         # print a standard AmneziaWG .conf for routers and native clients
@@ -133,7 +164,9 @@ raw set-tls-port 8443 --yes                   # external TCP TLS port for links 
 raw hysteria2-bandwidth 500 500               # set brutal caps <up> <down> in Mbps (0 0 = BBR)
 raw singbox-version <ver>                     # install upstream release (--reset restores image muxfix)
 raw info                    # version, tag, egress, DoH endpoint, tg links, transport rev, cert expiry
-raw doctor                  # health checks: daemon, configs, dns, ports, cert, transports, tg bridge, egress, subs, sysctls, swap
+raw doctor                  # health checks: daemon, configs, revision, dns, ports, cert, transports, tg bridge, egress, subs, sysctls, swap
+raw set-cert --cert-base64 <b64> --key-base64 <b64> # install custom/wildcard TLS certificate
+raw renew-cert              # force SSL/TLS certificate renewal now
 raw rotate-paths --yes      # re-generate random paths; re-issue subscriptions
 raw change-domain node2.example.com --yes     # new domain + a fresh certificate
 raw sync-ip [--force <ip>]                    # pin the detected public IP
@@ -142,21 +175,52 @@ raw restore <file> --yes    # restore SQLite store from backup and rebuild
 ```
 
 Every command takes `--data-dir` and `--install-dir`; `info`, `list`, `add`,
-`disable`, `enable`, `set-protocols`, `set-client-protocols`, `backup`, and
+`disable`, `enable`, `set-protocols`, `set-client-protocols`, `set-client-egress`,
+`backup`, and
 `doctor` also take `--json`. Commands that kill or overwrite issued client
 links/state (`del`, `rotate-sub`, `rotate-paths`, `change-domain`, `set-sni`,
 `set-mtproto-tls`, `set-obfs`, `set-hop-ports`, `set-awg-port`, `set-tls-port`,
 `restore`) refuse to run without `--yes`.
 
-Commands only change the SQLite store and ask the daemon (`POST
-127.0.0.1:8088/reload`) to re-render. The daemon checks each config with its
-consumer (`sing-box check`, `nginx -t`) before reloading and keeps the
-previous one when the check fails. `DOMAIN` in `.env` seeds a fresh node
-only; afterwards the domain changes through `raw change-domain`.
+### Client settings
 
-`raw info` reports a **transport revision**: the fingerprint of the paths a
-client's links were built from. If it changes, every issued subscription has to
-be re-issued.
+The default protocol order is `xhttp-stealth`, `vless-ws`, `vless-httpupgrade`,
+`vless-grpc`, `vless-reality`, `hysteria2`, `amneziawg`. The server set limits
+every client. Inherited clients pick up new server protocols. An explicit
+allowlist stays fixed until changed or reset with
+`raw set-client-protocols phone --inherit`. Disabled clients keep their
+subscription URL and receive an empty payload.
+
+`raw list --json` returns the stored protocols. Missing `protocols_explicit`
+means inheritance, missing `egress` means node policy, and missing `disabled`
+means enabled. The output contains credentials. The QR code encodes the
+subscription URL. The AWG export contains private key material.
+
+`raw set-client-egress phone direct` takes precedence over WARP routing rules,
+including IP-checker and BitTorrent rules. It matches authenticated users
+and AmneziaWG peer addresses. An upstream takes precedence over WARP, so
+this override has no effect on a cascade entry. Use `inherit` to clear it.
+
+### Applying changes
+
+The CLI saves settings and clients in SQLite and requests a rebuild via
+`POST 127.0.0.1:8088/reload`. The daemon reads one snapshot, renders the
+files, runs the applicable `sing-box check` and `nginx -t` checks, then
+updates services. It checks process status and the configured sing-box
+loopback listener before publishing changed subscriptions. Certificate or
+key changes refresh both TLS consumers. A forced reload remains available
+under **Maintenance → Rebuild & Reload Configs**.
+
+A failed apply attempts to restore generated files and service settings.
+SQLite changes remain pending. A previous subscription can still work
+after a failed deletion or rotation. Check the logs and `raw doctor --json`
+before retrying a rebuild. File replacement is atomic per file. The rollback
+journal lives in memory and excludes certificates and installed binaries.
+
+`raw doctor` compares the current SQLite and TLS inputs with the last
+successful apply recorded in `/opt/uncut/data/applied.rev`. It also verifies
+subscription filenames and payloads against the current database. The
+transport revision in `raw info` fingerprints client paths separately.
 
 ## Telegram bridge
 
@@ -164,9 +228,9 @@ The node runs a Telegram proxy and a tdesktop-web-proxy bridge behind it. The
 bridge page is served at `/?bridge=<capability>`, where the capability is
 HMAC-SHA256 over the domain keyed with the node's `webproxy_secret`, so the
 page is unreachable without the secret and nginx never logs that request. Turn
-the bridge off or back on with `raw set-webproxy --off` / `--on` (stops
-`tproxy-server` and `mtproto-proxy` and removes `/?bridge=` while keeping
-`webproxy_secret`). The optional FakeTLS branch (`raw set-mtproto-tls`) is
+the bridge off or back on with `raw set-webproxy --off` / `--on`. Disabling it
+removes the bridge routes and stops `tproxy-server` while keeping the secret.
+Local `mtproto-proxy` can stay active for extra entry secrets. The optional FakeTLS branch (`raw set-mtproto-tls`) is
 sing-box's `mtproxy` inbound with its own `mtproto_raw_secret`, so the two
 links never share a key. `raw info` prints both links.
 
@@ -187,8 +251,8 @@ links never share a key. `raw info` prints both links.
   device and routes client traffic out through it, so the node's own IP does
   not appear as the exit. If WARP goes down, that traffic stops instead of
   falling back to direct. Sites in `ru-blocked-all` exit direct from the node,
-  while BitTorrent and external IP-checker domains stay pinned to WARP so
-  IP-harvesting probes never see the node's own address. An active upstream
+  while BitTorrent and listed IP-checker domains use WARP for clients
+  inheriting node policy. An active upstream
   overrides WARP egress. Run `raw set-egress --clear` to return to direct.
 - **Telegram routing.** `raw set-telegram-route --on` / `--off` is off by
   default. On a cascade entry node, it pins Telegram CIDRs and domains to
@@ -211,13 +275,19 @@ links, WARP egress, Telegram routing, and extra webproxy secrets.
 
 ## Ops notes
 
+- `raw doctor --json` writes an array of checks and exits nonzero on any
+  failure. With WARP or an upstream, the egress check verifies the exit and
+  times a 64 KiB download through the local SOCKS listener. This measures
+  the node-to-exit path. Client-to-node performance requires a separate
+  measurement from the client network.
 - The container healthcheck curls the daemon's own `/healthz` (every managed
   process up); it does not touch the public 443 listener.
 - `deployments/install.sh` is the one-command bootstrap the README deploy
   section pipes curl into.
 - `deployments/host.sh` sets up the host side (ufw, Hysteria2 port hopping,
   `AWGPORT`, optional `TLSPORT` redirect, conntrack/BBR sysctls, fail2ban, time
-  sync, `jq`); `install.sh` runs it, and it is safe to re-run.
+  sync, `jq`). Keep `HOP`, `AWGPORT` and `TLSPORT` in sync with the node.
+  Changing SQLite settings alone leaves host firewall rules unchanged.
 - `deployments/fail2ban` bans on the first 404 from a known probe path. The
   package default sshd jail covers SSH brute force; `host.sh` pins its port
   when SSH runs off 22.
@@ -228,17 +298,16 @@ links, WARP egress, Telegram routing, and extra webproxy secrets.
 
 ## Development
 
+Use Go 1.27 and golangci-lint v2. Run from the repository root.
+
 ```bash
-gofmt -l ./cmd ./internal
-go mod tidy -diff
-go build ./... && go vet ./...
-golangci-lint run ./...
-go test ./...
-sh -n deployments/*.sh
+make check
+go test -race -count=1 ./...
+go test ./internal/setup -run '^$' -bench BenchmarkSubscriptions -benchmem
 ```
 
-Unit tests in `internal/singbox/` verify that issued links parse back as
-cascade upstreams and that Telegram cascade and WARP-bypass routing toggles
-cleanly. Verify other config changes by rendering and inspecting them; check a
-running node with `raw doctor`, `curl 127.0.0.1:8088/healthz`, and the daemon
-logs.
+`make check` checks formatting, module files, compilation, vet, lint,
+tests and shell syntax. The benchmark reports subscription file writes for
+100 and 1,000 clients with either unchanged inputs or one edited client.
+Tests use temporary files and simulated service callbacks. Verify real
+process reloads in a disposable deployment before rolling out changes.

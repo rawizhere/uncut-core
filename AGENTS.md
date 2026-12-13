@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Operator and navigation guide for `uncut-core`: one Go binary (`raw`) renders nginx, sing-box, and tproxy configs from a local SQLite store, serves subscriptions and a TUI, and ships in one container.
+Operator and navigation guide for `uncut-core`: one Go binary (`raw`) renders nginx, sing-box, and tproxy configs from a local SQLite store, writes subscriptions for nginx and provides a TUI, and ships in one container.
 
 ## Read first (by task)
 
@@ -16,18 +16,31 @@ Operator and navigation guide for `uncut-core`: one Go binary (`raw`) renders ng
 - `internal/db/` — SQLite store and numbered schema migrations.
 - `internal/core/` — client lifecycles, AmneziaWG key/IP allocation, subscription generation.
 - `internal/setup/` — bootstrap, settings loading, `RebuildAll`, daemon reload triggers.
-- `internal/nodeops/` — daemon loop, `raw doctor`, and command handlers.
+- `internal/nodeops/` — daemon loop and process reconciliation in `daemon.go`, diagnostics in `doctor.go`, commands in `clients.go`, `protocols.go`, `maintenance.go` and `nodeops.go`.
 - `internal/nginx/` and `internal/singbox/` — service config renderers (unit tests in `internal/singbox/upstream_test.go`, `telegram_test.go`).
 - `internal/supervisor/` — child process manager (`sing-box`, `nginx`, `mtproto-proxy`, `tproxy-server`, `coredns`).
 - `internal/transport/` and `internal/links/` — random transport paths and Telegram proxy links.
-- `internal/tui/` — interactive `raw menu`.
+- `internal/tui/` — interactive `raw menu`, client details, maintenance and egress screens. Use the same nodeops handlers as the CLI.
+- `internal/acme/` — certificate issuance and renewal in the final third of certificate lifetime. `internal/updater/` selects the optional volume binary ahead of the patched image build.
+- `internal/tproxy/` — bridge files, token provisioning and backend checks. `internal/qrcode/` formats subscription URLs. `internal/system/` collects host information.
+- `patches/sing-vmess-muxfix.patch` — applied during the image build. Check Dockerfile pins together with the patch. A volume override survives image updates.
 - `deployments/` — `Dockerfile`, `docker-compose.yml`, `install.sh`, `host.sh`, `start.sh`, `logrotate.conf`, `fail2ban/`, `OPERATIONS.md`.
 - Live node paths: compose dir `/opt/uncut/uncut-core/deployments` (`.env`), volumes `/opt/uncut/data` (`uncut.db`, `logs/`, backups) and `/opt/uncut/install` (`/opt/sing-box` in container: `config.json`, `certs/`, optional `bin/sing-box`), container nginx stream `/etc/nginx/stream-conf.d/uncut-stream.conf`, subscriptions `/var/www/cdn/subs/<sub_hash>` (base64).
-- `raw list --json` returns `{clients:[{name, uuid, sub_hash, subscription, protocols, disabled}], domain, mtproto_raw_secret}` without links; decode links via `docker exec uncut-node base64 -d /var/www/cdn/subs/<sub_hash>`.
+- `raw list --json` returns `clients`, `domain` and `mtproto_raw_secret`. Each client has `name`, `uuid`, `sub_hash`, `subscription` and optional `protocols`, `protocols_explicit`, `disabled`, `egress`. Keep credentials, QR payloads and private keys out of logs and examples.
+
+## Changing behavior
+
+- Trace a new setting through `internal/db/store.go`, `setup.Bootstrap`, `parseSettings`, the affected renderers and nodeops. Append schema migrations in order. Update CLI help, the TUI and README together.
+- Use `config.EffectiveProtocols` for client access and link rendering. Inheritance follows the server set. Disabled clients retain their token and get an empty file. WARP client overrides use `direct` or the empty stored value for `inherit`. Check both authenticated users and AWG addresses when changing routing.
+- `setup.ReadSnapshot` reads clients and settings in one transaction. `setup/rebuild.go` checks generated files and calls the daemon to activate services. `setup/files.go` journals replacements and publishes subscriptions. Keep the same snapshot through all three steps.
+- The daemon serializes rebuilds on loopback port 8088. `/healthz` reports managed processes. `raw doctor --json` also checks the applied revision and subscription contents. The marker `applied.rev` belongs to the data directory. It differs from the transport path revision.
+- Deployment uses host networking. Port changes also affect `deployments/host.sh` and its `HOP`, `AWGPORT` and `TLSPORT` settings. Compose bind paths are fixed in `deployments/docker-compose.yml`. The installer rewrites `.env`.
 
 ## Local checks before push
 
 Run `make check` (runs `gofmt -l`, `go mod tidy -diff`, `go build ./...`, `go vet ./...`, `golangci-lint run ./...`, `go test ./...`, and `sh -n deployments/*.sh`).
+
+For supervisor or rebuild changes, run `go test -race -count=1 ./...`. Measure subscription writes with `go test ./internal/setup -run '^$' -bench BenchmarkSubscriptions -benchmem`. The tests simulate service activation. They do not run production daemons.
 
 ## Breaking operations
 
