@@ -146,6 +146,45 @@ func GenerateAmneziaWGLink(client config.Client, s config.Settings) string {
 		url.QueryEscape(a.PrivKey), s.Domain, s.AmneziaWGPort(), q.Encode(), linkLabel(client.Name, "amneziawg", s.Tag))
 }
 
+// GenerateAmneziaWGConf renders a standard AmneziaWG .conf file for routers (Keenetic, OpenWrt) and native AmneziaWG clients.
+func GenerateAmneziaWGConf(client config.Client, s config.Settings) string {
+	a := client.AWG
+	if a == nil || a.PrivKey == "" {
+		return ""
+	}
+	obfs := s.AWGObfsParams()
+	var b strings.Builder
+	fmt.Fprintf(&b, "[Interface]\n")
+	fmt.Fprintf(&b, "PrivateKey = %s\n", a.PrivKey)
+	fmt.Fprintf(&b, "Address = %s\n", a.IP)
+	fmt.Fprintf(&b, "DNS = 1.1.1.1, 8.8.8.8\n")
+	fmt.Fprintf(&b, "MTU = %d\n", config.AmneziaWGMTU)
+	fmt.Fprintf(&b, "Jc = %d\n", obfs.Jc)
+	fmt.Fprintf(&b, "Jmin = %d\n", obfs.Jmin)
+	fmt.Fprintf(&b, "Jmax = %d\n", obfs.Jmax)
+	fmt.Fprintf(&b, "S1 = %d\n", obfs.S1)
+	fmt.Fprintf(&b, "S2 = %d\n", obfs.S2)
+	fmt.Fprintf(&b, "S3 = %d\n", obfs.S3)
+	fmt.Fprintf(&b, "S4 = %d\n", obfs.S4)
+	fmt.Fprintf(&b, "H1 = %d\n", obfs.H1)
+	fmt.Fprintf(&b, "H2 = %d\n", obfs.H2)
+	fmt.Fprintf(&b, "H3 = %d\n", obfs.H3)
+	fmt.Fprintf(&b, "H4 = %d\n", obfs.H4)
+	if s.AmneziaWGHeaderKey != "" {
+		fmt.Fprintf(&b, "# AmneziaWG 3.1 header_protection_key = %s\n", s.AmneziaWGHeaderKey)
+		fmt.Fprintf(&b, "# AmneziaWG 3.1 content_padding_addition = %s\n", config.AmneziaWGPadding)
+	}
+	fmt.Fprintf(&b, "\n[Peer]\n")
+	fmt.Fprintf(&b, "PublicKey = %s\n", s.AmneziaWGPubKey)
+	if a.PSK != "" {
+		fmt.Fprintf(&b, "PresharedKey = %s\n", a.PSK)
+	}
+	fmt.Fprintf(&b, "Endpoint = %s:%d\n", s.Domain, s.AmneziaWGPort())
+	fmt.Fprintf(&b, "AllowedIPs = 0.0.0.0/0, ::/0\n")
+	fmt.Fprintf(&b, "PersistentKeepalive = 25\n")
+	return b.String()
+}
+
 func GenerateClientLinks(client config.Client, s config.Settings) []string {
 	links := make([]string, 0)
 	for _, proto := range config.EffectiveProtocols(client, s.Protocols) {

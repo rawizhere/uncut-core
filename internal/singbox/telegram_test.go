@@ -157,10 +157,23 @@ func TestTelegramRouteWARPExit(t *testing.T) {
 		if cfg.Route.Final != "warp" {
 			t.Fatalf("final = %q, want warp", cfg.Route.Final)
 		}
-		for _, r := range cfg.Route.Rules {
-			if r["ip_cidr"] != nil || r["domain_suffix"] != nil {
+		var ipCheckIdx, ruBlockedIdx = -1, -1
+		for i, r := range cfg.Route.Rules {
+			if r["outbound"] == "direct" && (r["ip_cidr"] != nil || r["domain_suffix"] != nil) {
 				t.Fatalf("unexpected telegram bypass rule when telegram_route is off: %v", r)
 			}
+			if r["outbound"] == "warp" && r["domain_suffix"] != nil {
+				ipCheckIdx = i
+			}
+			if r["rule_set"] == "ru-blocked" && r["outbound"] == "direct" {
+				ruBlockedIdx = i
+			}
+		}
+		if ipCheckIdx < 0 {
+			t.Fatal("missing IP-checker WARP pin rule")
+		}
+		if ruBlockedIdx < 0 || ipCheckIdx > ruBlockedIdx {
+			t.Fatalf("IP-checker WARP rule (idx %d) must come before ru-blocked rule (idx %d)", ipCheckIdx, ruBlockedIdx)
 		}
 	})
 

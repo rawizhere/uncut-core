@@ -73,6 +73,8 @@ func main() {
 	rootCmd.AddCommand(enableClientCmd())
 	rootCmd.AddCommand(breaking(delClientCmd()))
 	rootCmd.AddCommand(listClientsCmd())
+	rootCmd.AddCommand(qrCmd())
+	rootCmd.AddCommand(awgConfCmd())
 	rootCmd.AddCommand(syncIPCmd())
 	rootCmd.AddCommand(renewCertCmd())
 	rootCmd.AddCommand(breaking(changeDomainCmd()))
@@ -301,6 +303,50 @@ func rotateSubCmd() *cobra.Command {
 			}
 
 			fmt.Printf("Subscription rotated for %s.\nNew URL: %s\nOld URL no longer works.\n", view.Name, view.Subscription)
+			return nil
+		},
+	}
+	nameFlag(cmd)
+	return cmd
+}
+
+func qrCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "qr <name|uuid>",
+		Short: "Print a client's subscription URL as an ASCII QR code",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name, err := clientName(cmd, args)
+			if err != nil {
+				return err
+			}
+			subURL, qr, err := nodeops.ClientQR(store, opts, name)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("%s\n\n%s", subURL, qr)
+			return nil
+		},
+	}
+	nameFlag(cmd)
+	return cmd
+}
+
+func awgConfCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "awg-conf <name|uuid>",
+		Short: "Print a standard AmneziaWG .conf file for routers and native clients",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			name, err := clientName(cmd, args)
+			if err != nil {
+				return err
+			}
+			conf, err := nodeops.ClientAWGConf(store, opts, name)
+			if err != nil {
+				return err
+			}
+			fmt.Print(conf)
 			return nil
 		},
 	}

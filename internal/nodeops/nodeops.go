@@ -21,6 +21,7 @@ import (
 	"github.com/rawizhere/uncut-core/internal/core"
 	"github.com/rawizhere/uncut-core/internal/db"
 	"github.com/rawizhere/uncut-core/internal/links"
+	"github.com/rawizhere/uncut-core/internal/qrcode"
 	"github.com/rawizhere/uncut-core/internal/setup"
 	"github.com/rawizhere/uncut-core/internal/singbox"
 	"github.com/rawizhere/uncut-core/internal/transport"
@@ -162,6 +163,41 @@ func findClient(store *db.Store, name string) (*config.Client, error) {
 		}
 	}
 	return nil, fmt.Errorf("client not found: %s", name)
+}
+
+// ClientQR renders the client's subscription URL and an ASCII QR code so operators can hand off subscriptions without sending links through messengers.
+func ClientQR(store *db.Store, opts setup.Options, name string) (subURL, qr string, err error) {
+	client, err := findClient(store, name)
+	if err != nil {
+		return "", "", err
+	}
+	settings, err := setup.Load(store, opts)
+	if err != nil {
+		return "", "", err
+	}
+	subURL = settings.Transport.SubURL(settings.HTTPSHost(), client.SubHash)
+	qr, err = qrcode.GenerateASCII(subURL)
+	if err != nil {
+		return "", "", fmt.Errorf("render qr: %w", err)
+	}
+	return subURL, qr, nil
+}
+
+// ClientAWGConf renders a standard AmneziaWG .conf file for the named client.
+func ClientAWGConf(store *db.Store, opts setup.Options, name string) (string, error) {
+	client, err := findClient(store, name)
+	if err != nil {
+		return "", err
+	}
+	settings, err := setup.Load(store, opts)
+	if err != nil {
+		return "", err
+	}
+	conf := core.GenerateAmneziaWGConf(*client, settings)
+	if conf == "" {
+		return "", fmt.Errorf("client %s has no AmneziaWG private key", client.Name)
+	}
+	return conf, nil
 }
 
 // SetClientProtocols makes an explicit allowlist: off stays off for the client.

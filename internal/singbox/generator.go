@@ -602,13 +602,34 @@ var telegramDomains = []string{
 	"stel.com",
 }
 
+// ipCheckDomains are external IP-echo services apps (Gosuslugi, MAX, anti-fraud SDKs) query to discover the client's exit IP.
+// Pinning them to WARP before ru-blocked keeps AWS-hosted checkers (ipify, checkip.amazonaws.com) from falling through to direct and leaking the VPS's own address.
+var ipCheckDomains = []string{
+	"ipify.org",
+	"checkip.amazonaws.com",
+	"icanhazip.com",
+	"ifconfig.me",
+	"ifconfig.co",
+	"ipinfo.io",
+	"ident.me",
+	"myip.com",
+	"api.my-ip.io",
+	"ip.sb",
+	"eth0.me",
+	"2ip.ru",
+	"whatismyipaddress.com",
+	"ip-api.com",
+	"seeip.org",
+}
+
 // warpRoute sends sites blocked in Russia out direct: they are foreign and report nothing to RKN, and some refuse WARP.
-// Everything else, torrents included, leaves through WARP, so unknown hosts and abuse complaints never see the node's own address.
+// Everything else, torrents and IP-checkers included, leaves through WARP, so unknown hosts, IP-harvesting probes, and abuse complaints never see the node's own address.
 // When telegramRoute is enabled, Telegram CIDRs/domains and cascaded webproxy traffic (127.0.0.1:2398) also bypass WARP.
 func warpRoute(telegramRoute bool) map[string]any {
 	rules := []map[string]any{
 		{"action": "sniff"},
 		{"protocol": "bittorrent", "outbound": "warp"},
+		{"domain_suffix": ipCheckDomains, "outbound": "warp"},
 	}
 	if telegramRoute {
 		rules = append(rules,
