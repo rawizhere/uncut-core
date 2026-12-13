@@ -117,6 +117,7 @@ raw del phone --yes         # remove a client and its subscription file
 raw rotate-sub phone --yes  # new subscription token for one client; the old URL dies
 raw set-protocols --protocols ...             # set active server transports
 raw set-client-protocols phone --protocols ... # explicit per-client allowlist (or --inherit)
+raw set-client-egress macbook direct|inherit  # bypass node WARP egress for one client (or inherit)
 raw set-webproxy --off|--on                   # toggle Telegram Web Proxy bridge
 raw set-doh --off|--on                        # toggle CoreDNS and private DoH endpoint
 raw set-telegram-route --on|--off             # toggle Telegram cascade routing and WARP bypass

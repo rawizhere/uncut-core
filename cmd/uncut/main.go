@@ -84,6 +84,7 @@ func main() {
 	rootCmd.AddCommand(breaking(rotateSubCmd()))
 	rootCmd.AddCommand(setProtocolsCmd())
 	rootCmd.AddCommand(setClientProtocolsCmd())
+	rootCmd.AddCommand(setClientEgressCmd())
 	rootCmd.AddCommand(setWebProxyCmd())
 	rootCmd.AddCommand(setDoHCmd())
 	rootCmd.AddCommand(setTelegramRouteCmd())
@@ -354,6 +355,32 @@ func awgConfCmd() *cobra.Command {
 	return cmd
 }
 
+func setClientEgressCmd() *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "set-client-egress <name|uuid> <direct|inherit>",
+		Short: "Override node WARP egress for one client (direct bypasses WARP; inherit follows node)",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			view, err := nodeops.SetClientEgress(cmd.Context(), store, opts, args[0], args[1])
+			if err != nil {
+				return err
+			}
+			if asJSON {
+				return json.NewEncoder(os.Stdout).Encode(view)
+			}
+			mode := view.Egress
+			if mode == "" {
+				mode = "inherit"
+			}
+			fmt.Printf("Client %s egress set to %s.\n", view.Name, mode)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "machine-readable output")
+	return cmd
+}
+
 func disableClientCmd() *cobra.Command {
 	return clientToggleCmd(
 		"disable <name|uuid>",
@@ -447,7 +474,10 @@ func listClientsCmd() *cobra.Command {
 				}
 				suffix := ""
 				if c.Disabled {
-					suffix = " [disabled]"
+					suffix += " [disabled]"
+				}
+				if c.Egress != "" {
+					suffix += " [" + c.Egress + "]"
 				}
 				fmt.Printf("• %s%s\n  UUID: %s\n  Protocols: %s\n  Subscription: %s\n", c.Name, suffix, c.UUID, protos, c.Subscription)
 			}

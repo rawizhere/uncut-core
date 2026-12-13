@@ -186,3 +186,24 @@ func SetClientDisabled(store *db.Store, clientUUID string, disabled bool) (*conf
 	slog.Info("Client state updated", "name", client.Name, "uuid", clientUUID, "disabled", disabled)
 	return client, nil
 }
+
+// SetClientEgress sets a per-client egress override ("direct" to bypass node WARP egress, or "" to inherit).
+func SetClientEgress(store *db.Store, clientUUID, egress string) (*config.Client, error) {
+	egress = strings.ToLower(strings.TrimSpace(egress))
+	if egress == "inherit" {
+		egress = ""
+	}
+	if egress != "" && egress != "direct" {
+		return nil, fmt.Errorf("unsupported client egress %q: use direct or inherit", egress)
+	}
+	client, err := store.GetClientByUUID(clientUUID)
+	if err != nil {
+		return nil, fmt.Errorf("client not found: %w", err)
+	}
+	client.Egress = egress
+	if err := store.AddClient(*client); err != nil {
+		return nil, fmt.Errorf("update client: %w", err)
+	}
+	slog.Info("Client egress updated", "name", client.Name, "uuid", clientUUID, "egress", egress)
+	return client, nil
+}

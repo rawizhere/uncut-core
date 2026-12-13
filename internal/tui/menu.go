@@ -251,6 +251,11 @@ func (m *Menu) showClientDetails(ctx context.Context) {
 			title += " [disabled]"
 			toggleLabel = "5. Enable Client"
 		}
+		egressLabel := "6. Egress: Bypass WARP (direct)"
+		if client.Egress == "direct" {
+			title += " [direct]"
+			egressLabel = "6. Egress: Inherit Node Egress"
+		}
 
 		var action string
 		form := huh.NewForm(
@@ -263,6 +268,7 @@ func (m *Menu) showClientDetails(ctx context.Context) {
 						huh.NewOption("3. Edit Client Protocols", "protocols"),
 						huh.NewOption("4. Inherit Server Protocols", "inherit"),
 						huh.NewOption(toggleLabel, "toggle_disabled"),
+						huh.NewOption(egressLabel, "toggle_egress"),
 						huh.NewOption("0. Back", "back"),
 					).
 					Value(&action),
@@ -341,6 +347,21 @@ func (m *Menu) showClientDetails(ctx context.Context) {
 				fmt.Printf("\nClient %s disabled.\n", view.Name)
 			} else {
 				fmt.Printf("\nClient %s enabled.\n", view.Name)
+			}
+		case "toggle_egress":
+			next := "direct"
+			if client.Egress == "direct" {
+				next = "inherit"
+			}
+			view, err := nodeops.SetClientEgress(ctx, m.store, m.opts, client.UUID, next)
+			if err != nil {
+				fmt.Printf("Error: %v\n", err)
+				break
+			}
+			if view.Egress == "direct" {
+				fmt.Printf("\nClient %s egress set to direct (bypasses WARP).\n", view.Name)
+			} else {
+				fmt.Printf("\nClient %s now inherits node egress.\n", view.Name)
 			}
 		}
 	}

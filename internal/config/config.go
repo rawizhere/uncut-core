@@ -176,10 +176,12 @@ type Client struct {
 	Password string `json:"password"`
 	SubHash  string `json:"sub_hash"`
 	// ProtocolsExplicit true: the list is an allowlist; false: a snapshot that inherits the server's set.
-	ProtocolsExplicit bool      `json:"protocols_explicit,omitempty"`
-	Protocols         []string  `json:"protocols"`
-	Disabled          bool      `json:"disabled,omitempty"`
-	CreatedAt         time.Time `json:"created_at"`
+	ProtocolsExplicit bool     `json:"protocols_explicit,omitempty"`
+	Protocols         []string `json:"protocols"`
+	Disabled          bool     `json:"disabled,omitempty"`
+	// Egress overrides node WARP egress when set to "direct"; empty inherits node egress.
+	Egress    string    `json:"egress,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
 	// AWG is the AmneziaWG peer material; nil until the node's bootstrap backfills it.
 	AWG *ClientAWG `json:"awg,omitempty"`
 }

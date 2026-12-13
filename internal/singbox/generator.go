@@ -79,7 +79,7 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 		out["endpoints"] = endpoints
 	}
 	if exit == "warp" {
-		out["route"] = warpRoute(settings.TelegramRoute)
+		out["route"] = warpRoute(settings.TelegramRoute, clients)
 		withRuleSets(out, settings, exit)
 	}
 	if exit != "direct" {
@@ -181,7 +181,9 @@ func allowedUsers(clients []config.Client, server []string, proto string, user f
 	return out
 }
 
-func vlessUser(c config.Client) map[string]string { return map[string]string{"uuid": c.UUID} }
+func vlessUser(c config.Client) map[string]string {
+	return map[string]string{"name": c.Name, "uuid": c.UUID}
+}
 
 // mtproxyInbound is the FakeTLS branch behind the SNI map; mtg parses the same ee-secret the client link carries, so issued links stay valid.
 func mtproxyInbound(settings config.Settings) map[string]any {
@@ -278,7 +280,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 
 	case string(config.ProtoVLESSReality):
 		users := allowedUsers(clients, settings.Protocols, proto, func(c config.Client) map[string]string {
-			return map[string]string{"uuid": c.UUID, "flow": "xtls-rprx-vision"}
+			return map[string]string{"name": c.Name, "uuid": c.UUID, "flow": "xtls-rprx-vision"}
 		})
 		// Client SNI = handshake target: nginx hands over the hello (ssl_preread).
 		sni := settings.RealityServerName
@@ -310,7 +312,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 
 	case string(config.ProtoHysteria2):
 		users := allowedUsers(clients, settings.Protocols, proto, func(c config.Client) map[string]string {
-			return map[string]string{"password": cmp.Or(c.Password, c.UUID)}
+			return map[string]string{"name": c.Name, "password": cmp.Or(c.Password, c.UUID)}
 		})
 		domain := settings.Domain
 		certPath := filepath.Join(installDir, "certs", "certificates", domain+".crt")
@@ -624,13 +626,34 @@ var ipCheckDomains = []string{
 
 // warpRoute sends sites blocked in Russia out direct: they are foreign and report nothing to RKN, and some refuse WARP.
 // Everything else, torrents and IP-checkers included, leaves through WARP, so unknown hosts, IP-harvesting probes, and abuse complaints never see the node's own address.
+// Clients with Egress == "direct" bypass WARP entirely (matched by auth_user on VLESS/Hysteria2 and source_ip_cidr on AmneziaWG).
 // When telegramRoute is enabled, Telegram CIDRs/domains and cascaded webproxy traffic (127.0.0.1:2398) also bypass WARP.
-func warpRoute(telegramRoute bool) map[string]any {
+func warpRoute(telegramRoute bool, clients []config.Client) map[string]any {
 	rules := []map[string]any{
 		{"action": "sniff"},
-		{"protocol": "bittorrent", "outbound": "warp"},
-		{"domain_suffix": ipCheckDomains, "outbound": "warp"},
 	}
+	var directUsers, directAWGIPs []string
+	for _, c := range clients {
+		if c.Disabled || c.Egress != "direct" {
+			continue
+		}
+		if c.Name != "" {
+			directUsers = append(directUsers, c.Name)
+		}
+		if c.AWG != nil && c.AWG.IP != "" {
+			directAWGIPs = append(directAWGIPs, c.AWG.IP)
+		}
+	}
+	if len(directUsers) > 0 {
+		rules = append(rules, map[string]any{"auth_user": directUsers, "outbound": "direct"})
+	}
+	if len(directAWGIPs) > 0 {
+		rules = append(rules, map[string]any{"inbound": "amneziawg-in", "source_ip_cidr": directAWGIPs, "outbound": "direct"})
+	}
+	rules = append(rules,
+		map[string]any{"protocol": "bittorrent", "outbound": "warp"},
+		map[string]any{"domain_suffix": ipCheckDomains, "outbound": "warp"},
+	)
 	if telegramRoute {
 		rules = append(rules,
 			map[string]any{"ip_cidr": []string{"127.0.0.1/32"}, "port": []int{config.Ports.MTProtoBridge}, "outbound": "direct"},
