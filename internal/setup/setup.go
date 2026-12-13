@@ -1,7 +1,6 @@
 package setup
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/base64"
@@ -22,9 +21,6 @@ import (
 	"github.com/rawizhere/uncut-core/internal/core"
 	"github.com/rawizhere/uncut-core/internal/db"
 	"github.com/rawizhere/uncut-core/internal/nginx"
-	"github.com/rawizhere/uncut-core/internal/singbox"
-	"github.com/rawizhere/uncut-core/internal/supervisor"
-	"github.com/rawizhere/uncut-core/internal/tproxy"
 	"github.com/rawizhere/uncut-core/internal/transport"
 	"github.com/rawizhere/uncut-core/internal/updater"
 )
@@ -138,78 +134,79 @@ func Bootstrap(ctx context.Context, store *db.Store, cfg *config.AppConfig, opts
 }
 
 func Load(store *db.Store, opts Options) (config.Settings, error) {
-	var err error
+	values, err := store.Settings()
+	if err != nil {
+		return config.Settings{}, err
+	}
+	if values["transport"] == "" {
+		t := transport.Generate()
+		if err := SaveTransport(store, t); err != nil {
+			return config.Settings{}, err
+		}
+		values, err = store.Settings()
+		if err != nil {
+			return config.Settings{}, err
+		}
+	}
+	return parseSettings(values, opts)
+}
+
+func parseSettings(values map[string]string, opts Options) (config.Settings, error) {
 	settings := config.Settings{
 		InstallDir:           opts.InstallDir,
 		SubsDir:              opts.SubsDir,
 		LogDir:               opts.LogDir,
-		Protocols:            splitList(get(store, "protocols")),
-		Domain:               get(store, "domain"),
-		IP:                   get(store, "server_ip"),
-		Tag:                  get(store, "tag"),
-		Email:                get(store, "email"),
-		RealityPrivKey:       get(store, "reality_private_key"),
-		RealityPubKey:        get(store, "reality_public_key"),
-		RealityShortID:       get(store, "reality_short_id"),
-		Hysteria2Obfs:        get(store, "hysteria2_obfs"),
-		Hysteria2HopPorts:    get(store, "hysteria2_hop_ports"),
-		Hysteria2UpMbps:      get(store, "hysteria2_up_mbps"),
-		Hysteria2DownMbps:    get(store, "hysteria2_down_mbps"),
-		Fingerprint:          cmp.Or(get(store, "fingerprint"), config.DefaultFingerprint),
-		MTProtoRawSecret:     get(store, "mtproto_raw_secret"),
-		WebProxySecret:       get(store, "webproxy_secret"),
-		WebProxyDisabled:     get(store, "webproxy_disabled") == "1",
-		DoHDisabled:          get(store, "doh_disabled") == "1",
-		WebProxyExtraSecrets: splitList(get(store, "webproxy_extra_secrets")),
-		TelegramRoute:        get(store, "telegram_route") == "1",
-		Upstream:             get(store, "upstream"),
-		Egress:               get(store, "egress"),
-		MTProtoTLSDomain:     get(store, "mtproto_tls_domain"),
-		AmneziaWGPrivKey:     get(store, "awg_private_key"),
-		AmneziaWGPubKey:      get(store, "awg_public_key"),
-		AmneziaWGHeaderKey:   get(store, "awg_header_protection_key"),
+		Protocols:            splitList(values["protocols"]),
+		Domain:               values["domain"],
+		IP:                   values["server_ip"],
+		Tag:                  values["tag"],
+		Email:                values["email"],
+		RealityPrivKey:       values["reality_private_key"],
+		RealityPubKey:        values["reality_public_key"],
+		RealityShortID:       values["reality_short_id"],
+		Hysteria2Obfs:        values["hysteria2_obfs"],
+		Hysteria2HopPorts:    values["hysteria2_hop_ports"],
+		Hysteria2UpMbps:      values["hysteria2_up_mbps"],
+		Hysteria2DownMbps:    values["hysteria2_down_mbps"],
+		Fingerprint:          cmp.Or(values["fingerprint"], config.DefaultFingerprint),
+		MTProtoRawSecret:     values["mtproto_raw_secret"],
+		WebProxySecret:       values["webproxy_secret"],
+		WebProxyDisabled:     values["webproxy_disabled"] == "1",
+		DoHDisabled:          values["doh_disabled"] == "1",
+		WebProxyExtraSecrets: splitList(values["webproxy_extra_secrets"]),
+		TelegramRoute:        values["telegram_route"] == "1",
+		Upstream:             values["upstream"],
+		Egress:               values["egress"],
+		MTProtoTLSDomain:     values["mtproto_tls_domain"],
+		AmneziaWGPrivKey:     values["awg_private_key"],
+		AmneziaWGPubKey:      values["awg_public_key"],
+		AmneziaWGHeaderKey:   values["awg_header_protection_key"],
 		LogLevel:             cmp.Or(os.Getenv("SINGBOX_LOG_LEVEL"), "warn"),
 	}
-	if raw := get(store, "awg_obfs"); raw != "" {
+	if raw := values["awg_obfs"]; raw != "" {
 		var obfs config.AWGObfs
 		if err := json.Unmarshal([]byte(raw), &obfs); err == nil {
 			settings.AmneziaWGObfs = &obfs
 		}
 	}
-	if p, err := strconv.Atoi(get(store, "awg_port")); err == nil {
+	if p, err := strconv.Atoi(values["awg_port"]); err == nil {
 		settings.AWGPort = p
 	}
-	if p, err := strconv.Atoi(get(store, "tls_port")); err == nil {
+	if p, err := strconv.Atoi(values["tls_port"]); err == nil {
 		settings.TLSPort = p
 	}
 
-	settings.Transport, err = loadTransport(store)
-	if err != nil {
-		return config.Settings{}, err
+	if err := json.Unmarshal([]byte(values["transport"]), &settings.Transport); err != nil {
+		return config.Settings{}, fmt.Errorf("parse transport: %w", err)
 	}
-	// The transport is the sole source of the reality SNI; it travels with the rev.
-	// The effective SNI falls back to the node's own domain: one name for the whole legend.
+	if settings.Transport == nil {
+		return config.Settings{}, fmt.Errorf("missing transport")
+	}
 	settings.RealityServerName = cmp.Or(settings.Transport.RealitySNI(), settings.Domain)
 	if settings.Domain == "" {
 		return config.Settings{}, fmt.Errorf("domain is not configured")
 	}
 	return settings, nil
-}
-
-// loadTransport: the stored transport, or a freshly generated one.
-func loadTransport(store *db.Store) (*transport.Transport, error) {
-	if raw := get(store, "transport"); raw != "" {
-		var t transport.Transport
-		if err := json.Unmarshal([]byte(raw), &t); err != nil {
-			return nil, fmt.Errorf("parse transport: %w", err)
-		}
-		return &t, nil
-	}
-	t := transport.Generate()
-	if err := SaveTransport(store, t); err != nil {
-		return nil, err
-	}
-	return t, nil
 }
 
 // SaveTransport stores the node's transport. Nil is refused: a missing transport would render obvious paths.
@@ -225,102 +222,6 @@ func SaveTransport(store *db.Store, t *transport.Transport) error {
 		return fmt.Errorf("encode transport: %w", err)
 	}
 	return store.SetSetting("transport", string(data))
-}
-
-// RebuildAll renders every config, checks it with its own consumer before it lands, and reloads the running children; a nil sup renders only (the daemon's first pass, before anything runs). Only the daemon calls it, while commands go through Reload.
-func RebuildAll(ctx context.Context, store *db.Store, sup *supervisor.Supervisor, opts Options) error {
-	settings, err := Load(store, opts)
-	if err != nil {
-		return err
-	}
-
-	clients, err := store.GetClients()
-	if err != nil {
-		return fmt.Errorf("load clients: %w", err)
-	}
-
-	sbConfig, err := singbox.GenerateConfig(settings, clients)
-	if err != nil {
-		return fmt.Errorf("generate sing-box config: %w", err)
-	}
-	sbPath := filepath.Join(opts.InstallDir, "config.json")
-	if _, err := writeChecked(map[string][]byte{sbPath: sbConfig}, 0o600, func() error {
-		return run(ctx, updater.SingBoxBin(opts.InstallDir), "check", "-c", sbPath)
-	}); err != nil {
-		return fmt.Errorf("sing-box config: %w", err)
-	}
-
-	ngFiles, err := nginx.Files(generatorOptions(settings, opts))
-	if err != nil {
-		return fmt.Errorf("render nginx files: %w", err)
-	}
-	if _, err := writeChecked(ngFiles, 0o644, func() error { return run(ctx, "nginx", "-t") }); err != nil {
-		return fmt.Errorf("nginx config: %w", err)
-	}
-
-	tpChanged := false
-	if settings.WebProxyEnabled() {
-		tpFiles, err := tproxy.Files(opts.InstallDir, settings.Domain, settings.WebProxySecret, settings.WebProxyBackend(), tproxy.DefaultPublicDir)
-		if err != nil {
-			return fmt.Errorf("render tproxy config: %w", err)
-		}
-		tpChanged, err = writeChecked(tpFiles, 0o600, nil)
-		if err != nil {
-			return fmt.Errorf("tproxy config: %w", err)
-		}
-	}
-
-	// Subscriptions last: they must never advertise a config that failed its check.
-	if err := core.RegenerateAllSubscriptions(store, opts.SubsDir, settings); err != nil {
-		return fmt.Errorf("regenerate subscriptions: %w", err)
-	}
-
-	if sup != nil {
-		if err := sup.ReloadSingBox(); err != nil {
-			slog.Warn("Failed to gracefully reload sing-box, attempting process restart", "error", err)
-			_ = sup.RestartProcess("sing-box")
-		}
-		if err := sup.ReloadNginx(); err != nil {
-			slog.Warn("Failed to reload nginx", "error", err)
-		}
-		if settings.WebProxyEnabled() && tpChanged {
-			if err := sup.RestartProcess("tproxy-server"); err != nil {
-				slog.Warn("Failed to restart tproxy-server after its config changed", "error", err)
-			}
-		}
-	}
-
-	slog.Info("Configurations rebuilt", "clients", len(clients), "domain", settings.Domain, "reloaded", sup != nil)
-	return nil
-}
-
-// writeChecked writes the files, runs check, and on failure puts the previous versions back so a bad render never replaces a working config; a file with no previous version stays, there is nothing better to serve. It reports whether any file changed.
-func writeChecked(files map[string][]byte, perm os.FileMode, check func() error) (bool, error) {
-	old := make(map[string][]byte, len(files))
-	changed := false
-	for path, data := range files {
-		prev, err := os.ReadFile(path)
-		if err == nil {
-			old[path] = prev
-		}
-		if err == nil && bytes.Equal(prev, data) {
-			continue
-		}
-		changed = true
-		if err := config.WriteFileAtomic(path, data, perm); err != nil {
-			return changed, err
-		}
-	}
-	if !changed || check == nil {
-		return changed, nil
-	}
-	if err := check(); err != nil {
-		for path, prev := range old {
-			_ = config.WriteFileAtomic(path, prev, perm)
-		}
-		return false, err
-	}
-	return true, nil
 }
 
 // CheckConfigs runs the consumers' own checks over the configs on disk.
@@ -345,9 +246,22 @@ const DaemonAddr = "127.0.0.1:8088"
 
 // Reload asks the daemon to re-render and reload, restarting the named children after: the daemon is the only writer of configs and the only holder of the children.
 func Reload(ctx context.Context, restart ...string) error {
-	u := "http://" + DaemonAddr + "/reload"
+	return requestReload(ctx, false, restart)
+}
+
+func ForceReload(ctx context.Context) error { return requestReload(ctx, true, nil) }
+
+func requestReload(ctx context.Context, force bool, restart []string) error {
+	q := url.Values{}
+	if force {
+		q.Set("force", "1")
+	}
 	if len(restart) > 0 {
-		u += "?restart=" + url.QueryEscape(strings.Join(restart, ","))
+		q.Set("restart", strings.Join(restart, ","))
+	}
+	u := "http://" + DaemonAddr + "/reload"
+	if enc := q.Encode(); enc != "" {
+		u += "?" + enc
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
 	if err != nil {

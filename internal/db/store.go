@@ -221,7 +221,51 @@ func scanClient(row interface{ Scan(...any) error }) (config.Client, error) {
 }
 
 func (s *Store) GetClients() ([]config.Client, error) {
-	rows, err := s.db.Query(`SELECT ` + clientColumns + ` FROM clients ORDER BY rowid ASC`)
+	return clientsFrom(s.db)
+}
+
+type queryer interface {
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+func (s *Store) Settings() (map[string]string, error) { return settingsFrom(s.db) }
+
+func settingsFrom(q queryer) (map[string]string, error) {
+	rows, err := q.Query("SELECT key, COALESCE(value, '') FROM settings")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	values := make(map[string]string)
+	for rows.Next() {
+		var k, v string
+		if err := rows.Scan(&k, &v); err != nil {
+			return nil, err
+		}
+		values[k] = v
+	}
+	return values, rows.Err()
+}
+
+func (s *Store) Snapshot(ctx context.Context) (map[string]string, []config.Client, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	values, err := settingsFrom(tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	clients, err := clientsFrom(tx)
+	if err != nil {
+		return nil, nil, err
+	}
+	return values, clients, tx.Commit()
+}
+
+func clientsFrom(q queryer) ([]config.Client, error) {
+	rows, err := q.Query(`SELECT ` + clientColumns + ` FROM clients ORDER BY rowid ASC`)
 	if err != nil {
 		return nil, err
 	}

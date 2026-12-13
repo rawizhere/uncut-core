@@ -4,15 +4,11 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/rawizhere/uncut-core/internal/config"
-	"github.com/rawizhere/uncut-core/internal/db"
 )
 
 // linkLabel builds the visible entry name: name-protocol[-tag]. It lives only in the URL fragment, so clients never send it to the server.
@@ -219,38 +215,4 @@ func GenerateSubscriptionPayload(client config.Client, s config.Settings) string
 		joined += "\n"
 	}
 	return base64.StdEncoding.EncodeToString([]byte(joined))
-}
-
-// RegenerateAllSubscriptions writes one file per client and removes every other file in subDir.
-func RegenerateAllSubscriptions(store *db.Store, subDir string, s config.Settings) error {
-	if err := os.MkdirAll(subDir, 0755); err != nil {
-		return fmt.Errorf("create subscription dir: %w", err)
-	}
-
-	clients, err := store.GetClients()
-	if err != nil {
-		return fmt.Errorf("fetch clients: %w", err)
-	}
-
-	keep := make(map[string]bool, len(clients))
-	for _, client := range clients {
-		// Atomic: nginx may serve the file mid-write.
-		if err := config.WriteFileAtomic(filepath.Join(subDir, client.SubHash), []byte(GenerateSubscriptionPayload(client, s)), 0o644); err != nil {
-			return fmt.Errorf("write subscription for %s: %w", client.Name, err)
-		}
-		keep[client.SubHash] = true
-	}
-	// Sweep files of deleted clients and rotated tokens: their URLs must die with the change.
-	entries, err := os.ReadDir(subDir)
-	if err != nil {
-		return fmt.Errorf("read subscription dir: %w", err)
-	}
-	for _, e := range entries {
-		if !e.IsDir() && !keep[e.Name()] {
-			_ = os.Remove(filepath.Join(subDir, e.Name()))
-		}
-	}
-
-	slog.Info("Regenerated all subscription files", "count", len(clients), "dir", subDir)
-	return nil
 }

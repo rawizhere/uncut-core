@@ -541,7 +541,7 @@ func doctorCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "doctor",
-		Short: "Run local health checks: daemon, configs, dns, ports, certificate, transports, tg bridge, subscriptions",
+		Short: "Run local health checks: daemon, configs, revision, dns, ports, certificate, transports, tg bridge, subscriptions",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			checks := nodeops.Doctor(cmd.Context(), store, opts)
 			failed := 0

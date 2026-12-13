@@ -162,7 +162,7 @@ func (s *Supervisor) startProcess(name string, mp *ManagedProcess) {
 
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if s.ctx.Err() != nil {
+		if s.ctx.Err() != nil || s.processes[n] != proc || proc.restarting {
 			return
 		}
 		s.startProcess(n, proc)
@@ -237,8 +237,8 @@ func (s *Supervisor) RemoveProcess(name string) {
 
 func (s *Supervisor) ReloadSingBox() error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	mp, ok := s.processes["sing-box"]
-	s.mu.Unlock()
 
 	if !ok || !mp.Running || mp.Cmd == nil || mp.Cmd.Process == nil {
 		return fmt.Errorf("sing-box is not running")
@@ -282,10 +282,16 @@ func (s *Supervisor) RestartProcess(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	mp.restarting = false
+	if s.ctx.Err() != nil || s.processes[name] != mp {
+		return fmt.Errorf("process %s removed or supervisor stopped", name)
+	}
 	if mp.Running {
 		return fmt.Errorf("process %s did not exit", name)
 	}
 	s.startProcess(name, mp)
+	if !mp.Running {
+		return fmt.Errorf("failed to start %s", name)
+	}
 	return nil
 }
 
@@ -309,19 +315,25 @@ func (s *Supervisor) watchProbes() {
 		type target struct {
 			name string
 			mp   *ManagedProcess
+			addr string
+			cmd  *exec.Cmd
 		}
 		s.mu.Lock()
 		var targets []target
 		for name, mp := range s.processes {
 			if mp.Spec.ProbeAddr != "" && mp.Running && mp.Cmd != nil && mp.Cmd.Process != nil {
-				targets = append(targets, target{name, mp})
+				targets = append(targets, target{name, mp, mp.Spec.ProbeAddr, mp.Cmd})
 			}
 		}
 		s.mu.Unlock()
 
 		for _, t := range targets {
-			ok := probeTCP(t.mp.Spec.ProbeAddr)
+			ok := probeTCP(t.addr)
 			s.mu.Lock()
+			if t.mp.Cmd != t.cmd || t.mp.Spec.ProbeAddr != t.addr || s.processes[t.name] != t.mp {
+				s.mu.Unlock()
+				continue
+			}
 			if ok {
 				t.mp.ProbeFails = 0
 			} else if t.mp.Running && t.mp.ProbeFails < 3 {

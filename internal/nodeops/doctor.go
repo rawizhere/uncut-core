@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/rawizhere/uncut-core/internal/acme"
 	"github.com/rawizhere/uncut-core/internal/config"
+	"github.com/rawizhere/uncut-core/internal/core"
 	"github.com/rawizhere/uncut-core/internal/db"
 	"github.com/rawizhere/uncut-core/internal/setup"
 	"github.com/rawizhere/uncut-core/internal/tproxy"
@@ -31,19 +33,26 @@ type Check struct {
 
 // Doctor runs every check that is possible from inside the container. Host-level facts (ufw, fail2ban) are out of scope here: they are runbook steps.
 func Doctor(ctx context.Context, store *db.Store, opts setup.Options) []Check {
-	settings, err := setup.Load(store, opts)
+	snap, err := setup.ReadSnapshot(ctx, store, opts)
 	if err != nil {
 		return []Check{{Name: "settings", Pass: false, Detail: err.Error()}}
 	}
 
+	settings := snap.Settings
 	checks := []Check{checkDaemon(ctx), checkConfigs(ctx, opts)}
+	revision := Check{Name: "revision", Pass: snap.Applied(), Detail: "SQLite and TLS files match the last applied revision"}
+	if !revision.Pass {
+		revision.Detail = "pending changes or missing applied revision"
+		revision.Fix = "inspect the daemon logs and retry the rebuild"
+	}
+	checks = append(checks, revision)
 	checks = append(checks, checkDNS(ctx, settings)...)
 	checks = append(checks, checkPorts()...)
 	checks = append(checks, checkCertificate(settings, opts))
 	checks = append(checks, checkTransports(settings)...)
 	checks = append(checks, checkBridge(ctx, settings))
 	checks = append(checks, checkEgress(ctx, settings))
-	checks = append(checks, checkSubscriptions(store, opts))
+	checks = append(checks, checkSubscriptions(snap))
 	checks = append(checks, checkKernelNetwork()...)
 	checks = append(checks, checkHysteriaBandwidth(settings))
 	checks = append(checks, checkHysteriaMasquerade(ctx, settings))
@@ -66,9 +75,11 @@ func checkDaemon(ctx context.Context) Check {
 		Processes map[string]bool `json:"processes"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&health)
-	var down []string
+	var up, down []string
 	for name, ok := range health.Processes {
-		if !ok {
+		if ok {
+			up = append(up, name)
+		} else {
 			down = append(down, name)
 		}
 	}
@@ -76,7 +87,8 @@ func checkDaemon(ctx context.Context) Check {
 		slices.Sort(down)
 		return Check{Name: "daemon", Detail: "down: " + strings.Join(down, ", "), Fix: "check the process logs in /opt/uncut/data/logs"}
 	}
-	return Check{Name: "daemon", Pass: true, Detail: fmt.Sprintf("%d processes up", len(health.Processes))}
+	slices.Sort(up)
+	return Check{Name: "daemon", Pass: true, Detail: fmt.Sprintf("%d processes up (%s)", len(up), strings.Join(up, ", "))}
 }
 
 func checkConfigs(ctx context.Context, opts setup.Options) Check {
@@ -223,25 +235,37 @@ func checkBridge(ctx context.Context, settings config.Settings) Check {
 	return Check{Name: "tg bridge", Pass: true, Detail: "page and backend answer"}
 }
 
-func checkSubscriptions(store *db.Store, opts setup.Options) Check {
-	clients, err := store.GetClients()
+func checkSubscriptions(snap setup.Snapshot) Check {
+	dir := snap.Settings.SubsDir
+	fail := Check{Name: "subscriptions", Fix: "inspect the daemon logs and rebuild subscriptions"}
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return Check{Name: "subscriptions", Pass: false, Detail: err.Error()}
+		fail.Detail = err.Error()
+		return fail
 	}
-	entries, err := os.ReadDir(opts.SubsDir)
-	if err != nil {
-		return Check{Name: "subscriptions", Pass: false, Detail: opts.SubsDir + ": " + err.Error(), Fix: "raw menu: rebuild, or restart the container"}
-	}
-	files := 0
-	for _, e := range entries {
-		if !e.IsDir() {
-			files++
+	files := make(map[string]bool)
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			files[entry.Name()] = entry.Type().IsRegular()
 		}
 	}
-	if files != len(clients) {
-		return Check{Name: "subscriptions", Pass: false, Detail: fmt.Sprintf("%d files for %d clients", files, len(clients)), Fix: "restart the container to trigger a rebuild"}
+	mismatches := 0
+	for _, c := range snap.Clients {
+		if !files[c.SubHash] {
+			mismatches++
+			continue
+		}
+		delete(files, c.SubHash)
+		data, err := os.ReadFile(filepath.Join(dir, c.SubHash))
+		if err != nil || string(data) != core.GenerateSubscriptionPayload(c, snap.Settings) {
+			mismatches++
+		}
 	}
-	return Check{Name: "subscriptions", Pass: true, Detail: fmt.Sprintf("%d files for %d clients", files, len(clients))}
+	if mismatches > 0 || len(files) > 0 {
+		fail.Detail = fmt.Sprintf("%d missing or incorrect, %d unexpected", mismatches, len(files))
+		return fail
+	}
+	return Check{Name: "subscriptions", Pass: true, Detail: fmt.Sprintf("%d subscriptions verified", len(snap.Clients))}
 }
 
 func udpListens(port string) bool {
