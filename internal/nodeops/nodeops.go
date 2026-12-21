@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -315,6 +316,53 @@ func SetDoHEnabled(ctx context.Context, store *db.Store, opts setup.Options, ena
 	}
 	if err := store.SetSetting("doh_disabled", value); err != nil {
 		return fmt.Errorf("save doh state: %w", err)
+	}
+	if err := setup.Reload(ctx); err != nil {
+		return fmt.Errorf("rebuild configs: %w", err)
+	}
+	return nil
+}
+
+// DNSUpdate describes which DNS settings to change; empty slices clear to defaults.
+type DNSUpdate struct {
+	SetUpstreams bool
+	Upstreams    []string
+	SetAWGDNS    bool
+	AWGDNS       []string
+}
+
+// SetDNS validates and updates CoreDNS forward upstreams and/or AmneziaWG client DNS servers in SQLite.
+func SetDNS(ctx context.Context, store *db.Store, upd DNSUpdate) error {
+	var upstreams, awgDNS []string
+	if upd.SetUpstreams {
+		upstreams = make([]string, 0, len(upd.Upstreams))
+		for _, raw := range upd.Upstreams {
+			u := strings.TrimSpace(raw)
+			if u == "" || strings.ContainsAny(u, " \t\r\n{}#\",;") {
+				return fmt.Errorf("invalid CoreDNS upstream %q", u)
+			}
+			upstreams = append(upstreams, u)
+		}
+	}
+	if upd.SetAWGDNS {
+		awgDNS = make([]string, 0, len(upd.AWGDNS))
+		for _, raw := range upd.AWGDNS {
+			ip := strings.TrimSpace(raw)
+			if _, err := netip.ParseAddr(ip); err != nil {
+				return fmt.Errorf("invalid AWG DNS IP %q: %w", ip, err)
+			}
+			awgDNS = append(awgDNS, ip)
+		}
+	}
+	if upd.SetUpstreams {
+		if err := store.SetSetting("dns_upstreams", strings.Join(upstreams, ",")); err != nil {
+			return fmt.Errorf("save dns_upstreams: %w", err)
+		}
+	}
+	if upd.SetAWGDNS {
+		if err := store.SetSetting("awg_dns", strings.Join(awgDNS, ",")); err != nil {
+			return fmt.Errorf("save awg_dns: %w", err)
+		}
 	}
 	if err := setup.Reload(ctx); err != nil {
 		return fmt.Errorf("rebuild configs: %w", err)

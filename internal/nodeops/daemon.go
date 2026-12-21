@@ -54,11 +54,11 @@ func mtprotoSpec(settings *config.Settings, logsDir string) supervisor.ProcessSp
 	}
 }
 
-func corednsSpec(logsDir string) supervisor.ProcessSpec {
+func corednsSpec(opts setup.Options, logsDir string) supervisor.ProcessSpec {
 	return supervisor.ProcessSpec{
 		Name:    "coredns",
 		Command: "coredns",
-		Args:    []string{"-conf", "/etc/coredns/Corefile"},
+		Args:    []string{"-conf", setup.CorefilePath(opts.InstallDir)},
 		Env:     []string{"GOMEMLIMIT=48MiB"},
 		LogPath: filepath.Join(logsDir, "coredns.log"),
 	}
@@ -138,6 +138,7 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 			SingBox: force || retryAll || slices.Contains(restart, "sing-box"),
 			Nginx:   force || retryAll,
 			TProxy:  force || retryAll || slices.Contains(restart, "tproxy-server"),
+			CoreDNS: force || retryAll || slices.Contains(restart, "coredns"),
 		}
 		var next config.Settings
 		activate := func(s config.Settings, changes setup.Changes) error {
@@ -147,7 +148,7 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 		restore := func() error {
 			rollbackCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
-			return reconcile(rollbackCtx, sup, settings, opts, logsDir, setup.Changes{SingBox: true, Nginx: true, TProxy: true}, nil)
+			return reconcile(rollbackCtx, sup, settings, opts, logsDir, setup.Changes{SingBox: true, Nginx: true, TProxy: true, CoreDNS: true}, nil)
 		}
 		if err := setup.RebuildAll(ctx, store, opts, requested, activate, restore); err != nil {
 			retryAll = true
@@ -276,7 +277,7 @@ func register(sup *supervisor.Supervisor, settings config.Settings, opts setup.O
 	}
 	// CoreDNS serves the private DoH endpoint on loopback; exit nodes can disable it via raw set-doh --off to save RAM.
 	if settings.DoHEnabled() {
-		sup.AddProcess(corednsSpec(logsDir))
+		sup.AddProcess(corednsSpec(opts, logsDir))
 	}
 }
 
@@ -300,7 +301,7 @@ func reconcile(ctx context.Context, sup *supervisor.Supervisor, s config.Setting
 		sup.RemoveProcess("tproxy-server")
 	}
 	if s.DoHEnabled() {
-		if sup.EnsureProcess(corednsSpec(logsDir)) && !slices.Contains(restart, "coredns") {
+		if sup.EnsureProcess(corednsSpec(opts, logsDir)) && !slices.Contains(restart, "coredns") {
 			restart = append(restart, "coredns")
 		}
 	} else {
@@ -309,6 +310,9 @@ func reconcile(ctx context.Context, sup *supervisor.Supervisor, s config.Setting
 
 	if changes.TProxy && s.WebProxyEnabled() && wasRunning["tproxy-server"] && !slices.Contains(restart, "tproxy-server") {
 		restart = append(restart, "tproxy-server")
+	}
+	if changes.CoreDNS && s.DoHEnabled() && wasRunning["coredns"] && !slices.Contains(restart, "coredns") {
+		restart = append(restart, "coredns")
 	}
 	if changes.SingBox && !slices.Contains(restart, "sing-box") {
 		if err := sup.ReloadSingBox(); err != nil {

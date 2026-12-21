@@ -173,6 +173,8 @@ func parseSettings(values map[string]string, opts Options) (config.Settings, err
 		WebProxySecret:       values["webproxy_secret"],
 		WebProxyDisabled:     values["webproxy_disabled"] == "1",
 		DoHDisabled:          values["doh_disabled"] == "1",
+		DNSUpstreams:         splitList(values["dns_upstreams"]),
+		AWGDNS:               splitList(values["awg_dns"]),
 		WebProxyExtraSecrets: splitList(values["webproxy_extra_secrets"]),
 		TelegramRoute:        values["telegram_route"] == "1",
 		Upstream:             values["upstream"],

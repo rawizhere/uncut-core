@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/rawizhere/uncut-core/internal/config"
 	"github.com/rawizhere/uncut-core/internal/db"
@@ -57,7 +58,28 @@ func ReadSnapshot(ctx context.Context, store *db.Store, opts Options) (Snapshot,
 	return Snapshot{Settings: s, Clients: clients, revision: fmt.Appendf(nil, "%x %x\n", cert.Sum(nil), state.Sum(nil)), applied: applied}, nil
 }
 
-type Changes struct{ SingBox, Nginx, TProxy bool }
+// CorefilePath returns the rendered CoreDNS config path under installDir.
+func CorefilePath(installDir string) string {
+	return filepath.Join(installDir, "coredns", "Corefile")
+}
+
+// RenderCorefile renders the CoreDNS Corefile from node settings.
+func RenderCorefile(s config.Settings) []byte {
+	upstreams := strings.Join(s.CoreDNSUpstreams(), " ")
+	return fmt.Appendf(nil, `# Managed by raw; edit via raw set-dns.
+https://.:%d {
+    bind 127.0.0.1
+    forward . %s {
+        policy round_robin
+        health_check 60s
+    }
+    cache 300
+    errors
+}
+`, config.Ports.DoH, upstreams)
+}
+
+type Changes struct{ SingBox, Nginx, TProxy, CoreDNS bool }
 type Activate func(config.Settings, Changes) error
 
 func RebuildAll(ctx context.Context, store *db.Store, opts Options, force Changes, activate Activate, restore func() error) error {
@@ -81,11 +103,19 @@ func RebuildAll(ctx context.Context, store *db.Store, opts Options, force Change
 			return fmt.Errorf("render tproxy: %w", err)
 		}
 	}
+	var cd map[string][]byte
+	if s.DoHEnabled() {
+		cf := CorefilePath(opts.InstallDir)
+		if err := os.MkdirAll(filepath.Dir(cf), 0o755); err != nil {
+			return fmt.Errorf("create coredns dir: %w", err)
+		}
+		cd = map[string][]byte{cf: RenderCorefile(s)}
+	}
 	path := filepath.Join(opts.InstallDir, "config.json")
 	plan := rendered{
 		force:    force,
 		checkAll: restore == nil,
-		sb:       map[string][]byte{path: sb}, ng: ng, tp: tp,
+		sb:       map[string][]byte{path: sb}, ng: ng, tp: tp, cd: cd,
 		checkSB: func() error { return run(ctx, updater.SingBoxBin(opts.InstallDir), "check", "-c", path) },
 		checkNG: func() error { return run(ctx, "nginx", "-t") },
 	}
@@ -95,7 +125,7 @@ func RebuildAll(ctx context.Context, store *db.Store, opts Options, force Change
 type rendered struct {
 	force            Changes
 	checkAll         bool
-	sb, ng, tp       map[string][]byte
+	sb, ng, tp, cd   map[string][]byte
 	checkSB, checkNG func() error
 }
 
@@ -125,6 +155,10 @@ func (p rendered) commit(snap Snapshot, opts Options, activate Activate, restore
 	if err != nil {
 		return err
 	}
+	cd, err := files.write(p.cd, 0644)
+	if err != nil {
+		return err
+	}
 	cert, _, _ := bytes.Cut(snap.revision, []byte(" "))
 	prev, _, _ := bytes.Cut(snap.applied, []byte(" "))
 	tlsChanged := !bytes.Equal(cert, prev)
@@ -141,7 +175,7 @@ func (p rendered) commit(snap Snapshot, opts Options, activate Activate, restore
 		}
 	}
 	started = true
-	changes := Changes{SingBox: sb, Nginx: ng, TProxy: tp || p.force.TProxy}
+	changes := Changes{SingBox: sb, Nginx: ng, TProxy: tp || p.force.TProxy, CoreDNS: cd || p.force.CoreDNS}
 	if err = activate(snap.Settings, changes); err != nil {
 		return fmt.Errorf("activate services: %w", err)
 	}

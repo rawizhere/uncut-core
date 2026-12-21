@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"github.com/charmbracelet/huh"
 	"github.com/rawizhere/uncut-core/internal/nodeops"
@@ -29,6 +30,7 @@ func (m *Menu) showMaintenanceMenu(ctx context.Context) {
 						huh.NewOption("9. Set AmneziaWG Port", "awg_port"),
 						huh.NewOption("10. Set External TLS Port", "tls_port"),
 						huh.NewOption("11. Toggle Telegram Web Proxy", "webproxy"),
+						huh.NewOption("12. Set DNS Upstreams & AWG DNS", "dns"),
 						huh.NewOption("0. Back", "back"),
 					).
 					Value(&mAction),
@@ -66,8 +68,53 @@ func (m *Menu) showMaintenanceMenu(ctx context.Context) {
 			m.setTLSPort(ctx)
 		case "webproxy":
 			m.toggleWebProxy(ctx)
+		case "dns":
+			m.setDNS(ctx)
 		}
 	}
+}
+
+func (m *Menu) setDNS(ctx context.Context) {
+	s := m.current()
+	fmt.Printf("\nCurrent CoreDNS upstreams: %s\n", strings.Join(s.CoreDNSUpstreams(), " "))
+	fmt.Printf("Current AWG DNS:           %s\n\n", strings.Join(s.AmneziaWGDNS(), ", "))
+
+	var upstreamStr, awgStr string
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewInput().
+				Title("CoreDNS upstreams (comma-separated, blank = keep, default = reset):").
+				Value(&upstreamStr),
+			huh.NewInput().
+				Title("AmneziaWG DNS IPs (comma-separated, blank = keep, default = reset):").
+				Value(&awgStr),
+		),
+	)
+	if err := form.Run(); err != nil {
+		return
+	}
+
+	var upd nodeops.DNSUpdate
+	parse := func(raw string) (bool, []string) {
+		v := strings.TrimSpace(raw)
+		if v == "" {
+			return false, nil
+		}
+		if strings.EqualFold(v, "default") {
+			return true, nil
+		}
+		return true, strings.Split(v, ",")
+	}
+	upd.SetUpstreams, upd.Upstreams = parse(upstreamStr)
+	upd.SetAWGDNS, upd.AWGDNS = parse(awgStr)
+	if !upd.SetUpstreams && !upd.SetAWGDNS {
+		return
+	}
+	if err := nodeops.SetDNS(ctx, m.store, upd); err != nil {
+		fmt.Printf("Error: %v\n", err)
+		return
+	}
+	fmt.Println("DNS settings saved and services reloaded.")
 }
 
 func (m *Menu) renewCertificate(ctx context.Context) {
