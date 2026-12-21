@@ -52,9 +52,10 @@ The node also serves a **private DoH endpoint** at
 same random secret family as the subscription URLs; disable with
 `raw set-doh --off` on exit nodes to save RAM). It is the operator's
 reserve resolver: TLS terminates on the already-exposed 443, wrong paths are
-404 (banned by fail2ban), and the upstream chain round-robins plain 53
-foreign resolvers, so a wholesale ban of popular public DoH does not kill
-it as long as plain DNS reaches them.
+404 (banned by fail2ban), and the upstream chain round-robins DoT resolvers
+(`tls://9.9.9.9`, `tls://8.8.8.8`, `tls://1.1.1.1` by default, configurable
+with `raw set-dns`) to avoid RU plain UDP/53 interception and stay independent
+of popular public DoH.
 
 The public listener has no landing page or health API. Unknown paths get
 nginx's stock 404. Subscription requests skip access logging and use a rate
@@ -151,6 +152,7 @@ raw set-client-protocols phone --protocols ... # explicit per-client allowlist (
 raw set-client-egress macbook direct|inherit  # bypass node WARP egress for one client (or inherit)
 raw set-webproxy --off|--on                   # toggle Telegram Web Proxy bridge
 raw set-doh --off|--on                        # toggle CoreDNS and private DoH endpoint
+raw set-dns [--upstream ...] [--awg ...]      # show or override CoreDNS upstreams and AWG DNS (--clear resets)
 raw set-telegram-route --on|--off             # toggle Telegram cascade routing and WARP bypass
 raw set-webproxy-secrets <hex>...             # allow entry nodes' webproxy secrets on exit mtproto-proxy (--clear)
 raw set-upstream '<link>'...                  # cascade traffic through hy2:// or vless:// (--clear for direct)

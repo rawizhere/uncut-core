@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rawizhere/uncut-core/internal/config"
@@ -199,6 +200,17 @@ func TestPublishCreatesSubsDir(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(missing, "client0")); err != nil {
 		t.Fatalf("expected subscription file in created SubsDir: %v", err)
+	}
+}
+
+func TestRenderCorefile(t *testing.T) {
+	def := string(RenderCorefile(config.Settings{}))
+	if !strings.Contains(def, "forward . tls://9.9.9.9 tls://8.8.8.8 tls://1.1.1.1 {") {
+		t.Fatalf("unexpected default Corefile:\n%s", def)
+	}
+	custom := string(RenderCorefile(config.Settings{DNSUpstreams: []string{"tls://9.9.9.9"}}))
+	if !strings.Contains(custom, "forward . tls://9.9.9.9 {") {
+		t.Fatalf("unexpected custom Corefile:\n%s", custom)
 	}
 }
 

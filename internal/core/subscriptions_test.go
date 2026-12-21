@@ -35,6 +35,7 @@ func TestGenerateAmneziaWGConf(t *testing.T) {
 		"[Interface]",
 		"PrivateKey = clientPrivKey==",
 		"Address = 10.8.0.2/32",
+		"DNS = 9.9.9.9, 149.112.112.112",
 		"Jc = 4",
 		"H4 = 400004",
 		"[Peer]",
@@ -50,5 +51,10 @@ func TestGenerateAmneziaWGConf(t *testing.T) {
 
 	if empty := core.GenerateAmneziaWGConf(config.Client{Name: "nokey"}, s); empty != "" {
 		t.Errorf("expected empty conf for client without AWG private key, got %q", empty)
+	}
+
+	s.AWGDNS = []string{"1.1.1.1", "8.8.8.8"}
+	if custom := core.GenerateAmneziaWGConf(c, s); !strings.Contains(custom, "DNS = 1.1.1.1, 8.8.8.8\n") {
+		t.Errorf("expected custom AWG DNS in conf:\n%s", custom)
 	}
 }
