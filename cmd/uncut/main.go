@@ -87,6 +87,7 @@ func main() {
 	rootCmd.AddCommand(setClientEgressCmd())
 	rootCmd.AddCommand(setWebProxyCmd())
 	rootCmd.AddCommand(setDoHCmd())
+	rootCmd.AddCommand(setDNSCmd())
 	rootCmd.AddCommand(setTelegramRouteCmd())
 	rootCmd.AddCommand(setWebProxySecretsCmd())
 	rootCmd.AddCommand(setUpstreamCmd())
@@ -932,6 +933,47 @@ func setDoHCmd() *cobra.Command {
 	}
 	cmd.Flags().BoolVar(&on, "on", false, "enable CoreDNS and DoH endpoint")
 	cmd.Flags().BoolVar(&off, "off", false, "disable CoreDNS and DoH endpoint")
+	return cmd
+}
+
+func setDNSCmd() *cobra.Command {
+	var upstreams, awgDNS []string
+	var clear bool
+	cmd := &cobra.Command{
+		Use:   "set-dns",
+		Short: "Show or override CoreDNS upstreams and AmneziaWG client DNS",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			setUpstreams := cmd.Flags().Changed("upstream")
+			setAWGDNS := cmd.Flags().Changed("awg")
+			if clear && (setUpstreams || setAWGDNS) {
+				return fmt.Errorf("pass either --clear or --upstream/--awg, not both")
+			}
+			if clear || setUpstreams || setAWGDNS {
+				upd := nodeops.DNSUpdate{
+					SetUpstreams: clear || setUpstreams,
+					SetAWGDNS:    clear || setAWGDNS,
+				}
+				if !clear {
+					upd.Upstreams = upstreams
+					upd.AWGDNS = awgDNS
+				}
+				if err := nodeops.SetDNS(cmd.Context(), store, upd); err != nil {
+					return err
+				}
+			}
+			s, err := setup.Load(store, opts)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("coredns upstreams: %s\n", strings.Join(s.CoreDNSUpstreams(), " "))
+			fmt.Printf("awg dns:           %s\n", strings.Join(s.AmneziaWGDNS(), ", "))
+			return nil
+		},
+	}
+	cmd.Flags().StringSliceVar(&upstreams, "upstream", nil, "CoreDNS forward upstream(s), e.g. tls://9.9.9.9,tls://8.8.8.8")
+	cmd.Flags().StringSliceVar(&awgDNS, "awg", nil, "AmneziaWG client DNS IP(s), e.g. 9.9.9.9,149.112.112.112")
+	cmd.Flags().BoolVar(&clear, "clear", false, "reset both CoreDNS upstreams and AWG DNS to defaults")
 	return cmd
 }
 

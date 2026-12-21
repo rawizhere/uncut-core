@@ -74,6 +74,12 @@ var Ports = LoopbackPorts{
 	DoH: 3053, EgressProbe: 2400,
 }
 
+// DefaultCoreDNSUpstreams are DoT resolvers avoiding RU plain UDP/53 interception.
+var DefaultCoreDNSUpstreams = []string{"tls://9.9.9.9", "tls://8.8.8.8", "tls://1.1.1.1"}
+
+// DefaultAWGDNS lists the DNS servers written to AmneziaWG .conf files.
+var DefaultAWGDNS = []string{"9.9.9.9", "149.112.112.112"}
+
 type LoopbackPorts struct {
 	WS, XHTTP, GRPC, Upgrade int
 	// Reality is the reality inbound; RealityProxyStrip strips the stream proxy_protocol header before forwarding to Reality.
@@ -221,6 +227,10 @@ type Settings struct {
 	WebProxyDisabled bool `json:"webproxy_disabled,omitempty"`
 	// DoHDisabled turns off coredns and the nginx DoH endpoint to save ~30-50 MiB RAM on exit nodes.
 	DoHDisabled bool `json:"doh_disabled,omitempty"`
+	// DNSUpstreams overrides CoreDNS forward upstreams (defaults to DefaultCoreDNSUpstreams).
+	DNSUpstreams []string `json:"dns_upstreams,omitempty"`
+	// AWGDNS overrides DNS servers in generated AmneziaWG .conf files (defaults to DefaultAWGDNS).
+	AWGDNS []string `json:"awg_dns,omitempty"`
 	// WebProxyExtraSecrets holds additional 16-byte hex secrets accepted by mtproto-proxy (-S), e.g. from cascade entry nodes.
 	WebProxyExtraSecrets []string `json:"webproxy_extra_secrets,omitempty"`
 	// TelegramRoute toggles cascade-aware Telegram routing: on entry nodes, forces Telegram CIDRs/domains and Web Proxy through upstream; on WARP exit nodes, routes Telegram CIDRs/domains and cascaded webproxy direct (bypassing WARP).
@@ -272,6 +282,22 @@ func (s Settings) WebProxyEnabled() bool {
 // DoHEnabled reports whether CoreDNS and the nginx private DoH endpoint are active.
 func (s Settings) DoHEnabled() bool {
 	return !s.DoHDisabled
+}
+
+// CoreDNSUpstreams returns configured CoreDNS upstreams or the built-in DoT defaults.
+func (s Settings) CoreDNSUpstreams() []string {
+	if len(s.DNSUpstreams) > 0 {
+		return s.DNSUpstreams
+	}
+	return DefaultCoreDNSUpstreams
+}
+
+// AmneziaWGDNS returns configured AmneziaWG client DNS servers or the built-in defaults.
+func (s Settings) AmneziaWGDNS() []string {
+	if len(s.AWGDNS) > 0 {
+		return s.AWGDNS
+	}
+	return DefaultAWGDNS
 }
 
 // WebProxyCascaded reports whether tproxy-server forwards MTProto streams through sing-box upstream instead of a local mtproto-proxy.

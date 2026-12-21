@@ -153,7 +153,7 @@ func GenerateAmneziaWGConf(client config.Client, s config.Settings) string {
 	fmt.Fprintf(&b, "[Interface]\n")
 	fmt.Fprintf(&b, "PrivateKey = %s\n", a.PrivKey)
 	fmt.Fprintf(&b, "Address = %s\n", a.IP)
-	fmt.Fprintf(&b, "DNS = 1.1.1.1, 8.8.8.8\n")
+	fmt.Fprintf(&b, "DNS = %s\n", strings.Join(s.AmneziaWGDNS(), ", "))
 	fmt.Fprintf(&b, "MTU = %d\n", config.AmneziaWGMTU)
 	fmt.Fprintf(&b, "Jc = %d\n", obfs.Jc)
 	fmt.Fprintf(&b, "Jmin = %d\n", obfs.Jmin)

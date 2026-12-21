@@ -127,12 +127,10 @@ COPY --from=singbox-builder /build/sing-box /usr/local/bin/sing-box
 COPY --from=mtproxy-builder /build/mtproto-proxy /usr/local/bin/mtproto-proxy
 COPY deployments/start.sh /app/start.sh
 COPY deployments/logrotate.conf /etc/logrotate.d/uncut-nginx
-COPY deployments/Corefile /etc/coredns/Corefile
 
 RUN chmod +x /app/start.sh /usr/local/bin/raw /usr/local/bin/tproxy-server /usr/local/bin/sing-box /usr/local/bin/mtproto-proxy \
     && rm -f /etc/nginx/sites-enabled/* /etc/nginx/sites-available/* /etc/nginx/conf.d/* /etc/nginx/http.d/* \
-    && mkdir -p /opt/uncut/data/logs /opt/sing-box /etc/nginx/conf.d /var/www/cdn /etc/nginx/snippets /etc/mtproxy /srv/tproxy-site /var/www/html \
-    && mkdir -p /etc/coredns
+    && mkdir -p /opt/uncut/data/logs /opt/sing-box /etc/nginx/conf.d /var/www/cdn /etc/nginx/snippets /etc/mtproxy /srv/tproxy-site /var/www/html
 
 WORKDIR /app
 
