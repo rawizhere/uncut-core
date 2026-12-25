@@ -11,7 +11,7 @@ services:
       - "80:80/tcp"
       - "443:443/tcp"
       - "443:443/udp"
-      - "8443:8443/tcp"
+      - "45820:45820/udp"
     environment:
       - DOMAIN=${DOMAIN:-dev.example.com}
       - LOG_LEVEL=debug
