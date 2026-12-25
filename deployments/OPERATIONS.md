@@ -58,6 +58,7 @@ docker exec uncut-node raw info               # doh, tg web proxy, mtproto
 - **Protocols:** `raw set-protocols --protocols ...` (and TUI `6. Inbound Protocols`) toggles active server transports.
 - **Telegram Web Proxy:** `raw set-webproxy --off` / `--on` stops or starts `tproxy-server` + `mtproto-proxy` and removes or restores the `/?bridge=` nginx route while keeping `webproxy_secret` intact.
 - **Private DoH:** `raw set-doh --off` / `--on` stops or starts `coredns` and removes or restores the nginx `/dns-query` route (saves ~30-50 MiB RAM on exit nodes).
+- **DNS:** `raw set-dns [--upstream ...] [--awg ...]` shows or overrides CoreDNS DoT upstreams and AmneziaWG client DNS IPs (`--clear` resets to defaults).
 - **Cascade & Egress** (also in TUI `15. Cascade & Egress`):
   - **Cascade:** `raw set-upstream '<link>' ['<link>'...]` routes all sing-box inbounds through `hy2://` or `vless://` links (`urltest` `2m`/`100ms`, `gstatic.com/generate_204`). Domain `hy2://` expands into IPv6 then IPv4 members. RU traffic (`ru-only`, `.ru`/`.рф`/`.su`, `geoip-ru`) stays direct; `ru-blocked-all` and the rest go upstream. Clear with `raw set-upstream --clear`.
   - **WARP egress:** `raw set-egress warp` registers a free Cloudflare WARP device and routes client traffic through it (fail-closed if WARP is down; `ru-blocked-all` exits direct, BitTorrent stays on WARP). Active upstream overrides WARP. Clear with `raw set-egress --clear`.

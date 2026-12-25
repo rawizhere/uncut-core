@@ -31,8 +31,10 @@ jobs:
           cache: false
       - name: check go.mod is tidy
         run: go mod tidy -diff
+      - name: check shell scripts
+        run: sh -n deployments/*.sh
       - name: run tests
-        run: go test ./...
+        run: go test -race ./...
       - name: run golangci-lint
         uses: golangci/golangci-lint-action@v9
         with:

@@ -29,7 +29,7 @@ Operator and navigation guide for `uncut-core`: one Go binary (`raw`) renders ng
 
 ## Changing behavior
 
-- Trace a new setting through `internal/db/store.go`, `setup.Bootstrap`, `parseSettings`, the affected renderers and nodeops. Append schema migrations in order. Update CLI help, the TUI and README together.
+- Trace a new setting through `internal/config/settings.go` (`Key*`, `ParseSettings`, validators), `setup.Bootstrap`, the affected renderers and `nodeops.Node`. Append schema migrations in order. Update CLI help, the TUI and README together.
 - Use `config.EffectiveProtocols` for client access and link rendering. Inheritance follows the server set. Disabled clients retain their token and get an empty file. WARP client overrides use `direct` or the empty stored value for `inherit`. Check both authenticated users and AWG addresses when changing routing.
 - `setup.ReadSnapshot` reads clients and settings in one transaction. `setup/rebuild.go` checks generated files and calls the daemon to activate services. `setup/files.go` journals replacements and publishes subscriptions. Keep the same snapshot through all three steps.
 - The daemon serializes rebuilds on loopback port 8088. `/healthz` reports managed processes. `raw doctor --json` also checks the applied revision and subscription contents. The marker `applied.rev` belongs to the data directory. It differs from the transport path revision.
