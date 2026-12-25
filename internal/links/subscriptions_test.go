@@ -1,11 +1,12 @@
-package core_test
+package links_test
 
 import (
 	"strings"
 	"testing"
 
 	"github.com/rawizhere/uncut-core/internal/config"
-	"github.com/rawizhere/uncut-core/internal/core"
+	"github.com/rawizhere/uncut-core/internal/links"
+	"github.com/rawizhere/uncut-core/internal/transport"
 )
 
 func TestGenerateAmneziaWGConf(t *testing.T) {
@@ -30,7 +31,7 @@ func TestGenerateAmneziaWGConf(t *testing.T) {
 		},
 	}
 
-	got := core.GenerateAmneziaWGConf(c, s)
+	got := links.GenerateAmneziaWGConf(c, s)
 	for _, want := range []string{
 		"[Interface]",
 		"PrivateKey = clientPrivKey==",
@@ -49,12 +50,29 @@ func TestGenerateAmneziaWGConf(t *testing.T) {
 		}
 	}
 
-	if empty := core.GenerateAmneziaWGConf(config.Client{Name: "nokey"}, s); empty != "" {
+	if empty := links.GenerateAmneziaWGConf(config.Client{Name: "nokey"}, s); empty != "" {
 		t.Errorf("expected empty conf for client without AWG private key, got %q", empty)
 	}
 
 	s.AWGDNS = []string{"1.1.1.1", "8.8.8.8"}
-	if custom := core.GenerateAmneziaWGConf(c, s); !strings.Contains(custom, "DNS = 1.1.1.1, 8.8.8.8\n") {
+	if custom := links.GenerateAmneziaWGConf(c, s); !strings.Contains(custom, "DNS = 1.1.1.1, 8.8.8.8\n") {
 		t.Errorf("expected custom AWG DNS in conf:\n%s", custom)
+	}
+}
+
+func TestDoHAndQR(t *testing.T) {
+	tr := transport.Generate()
+	s := config.Settings{Domain: "node.example.com", TLSPort: 8443, Transport: tr}
+	doh := links.DoHURL(s)
+	if !strings.HasPrefix(doh, "https://node.example.com:8443/") || !strings.HasSuffix(doh, "/dns-query") {
+		t.Fatalf("unexpected DoHURL: %q", doh)
+	}
+	s.DoHDisabled = true
+	if links.DoHURL(s) != "" {
+		t.Fatal("expected empty DoHURL when disabled")
+	}
+	qr, err := links.RenderASCIIQR("https://node.example.com/sub")
+	if err != nil || len(qr) == 0 {
+		t.Fatalf("RenderASCIIQR failed: err=%v len=%d", err, len(qr))
 	}
 }

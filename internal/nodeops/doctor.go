@@ -17,8 +17,7 @@ import (
 
 	"github.com/rawizhere/uncut-core/internal/acme"
 	"github.com/rawizhere/uncut-core/internal/config"
-	"github.com/rawizhere/uncut-core/internal/core"
-	"github.com/rawizhere/uncut-core/internal/db"
+	"github.com/rawizhere/uncut-core/internal/links"
 	"github.com/rawizhere/uncut-core/internal/setup"
 	"github.com/rawizhere/uncut-core/internal/tproxy"
 )
@@ -31,42 +30,83 @@ type Check struct {
 	Fix    string `json:"fix,omitempty"`
 }
 
-// Doctor runs every check that is possible from inside the container. Host-level facts (ufw, fail2ban) are out of scope here: they are runbook steps.
-func Doctor(ctx context.Context, store *db.Store, opts setup.Options) []Check {
-	snap, err := setup.ReadSnapshot(ctx, store, opts)
+// doctorEnv is the internal probe seam used by Doctor for production I/O and deterministic tests.
+type doctorEnv struct {
+	readFile       func(path string) ([]byte, error)
+	lookupIP       func(ctx context.Context, network, host string) ([]net.IP, error)
+	interfaceAddrs func() ([]net.Addr, error)
+	dialTCP        func(addr string, timeout time.Duration) error
+	httpDo         func(req *http.Request) (*http.Response, error)
+	egressDo       func(req *http.Request) (*http.Response, error)
+	checkConfigs   func(ctx context.Context, opts setup.Options) error
+	checkBridge    func(ctx context.Context, domain, secret string) error
+	checkBackend   func(ctx context.Context, backend string) error
+}
+
+func defaultDoctorEnv() doctorEnv {
+	httpClient := &http.Client{Timeout: 3 * time.Second}
+	proxy := &url.URL{Scheme: "socks5", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.EgressProbe))}
+	egressClient := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}
+	return doctorEnv{
+		readFile:       os.ReadFile,
+		lookupIP:       net.DefaultResolver.LookupIP,
+		interfaceAddrs: net.InterfaceAddrs,
+		dialTCP: func(addr string, timeout time.Duration) error {
+			conn, err := net.DialTimeout("tcp", addr, timeout)
+			if err != nil {
+				return err
+			}
+			_ = conn.Close()
+			return nil
+		},
+		httpDo:       httpClient.Do,
+		egressDo:     egressClient.Do,
+		checkConfigs: setup.CheckConfigs,
+		checkBridge:  tproxy.CheckBridge,
+		checkBackend: tproxy.CheckBackend,
+	}
+}
+
+// Doctor runs every check possible from inside the container.
+func (n *Node) Doctor(ctx context.Context) []Check {
+	return n.doctorWithEnv(ctx, defaultDoctorEnv())
+}
+
+func (n *Node) doctorWithEnv(ctx context.Context, env doctorEnv) []Check {
+	snap, err := setup.ReadSnapshot(ctx, n.store, n.opts)
 	if err != nil {
 		return []Check{{Name: "settings", Pass: false, Detail: err.Error()}}
 	}
 
 	settings := snap.Settings
-	checks := []Check{checkDaemon(ctx), checkConfigs(ctx, opts)}
+	checks := []Check{env.checkDaemon(ctx), env.runCheckConfigs(ctx, n.opts)}
 	revision := Check{Name: "revision", Pass: snap.Applied(), Detail: "SQLite and TLS files match the last applied revision"}
 	if !revision.Pass {
 		revision.Detail = "pending changes or missing applied revision"
 		revision.Fix = "inspect the daemon logs and retry the rebuild"
 	}
 	checks = append(checks, revision)
-	checks = append(checks, checkDNS(ctx, settings)...)
-	checks = append(checks, checkPorts()...)
-	checks = append(checks, checkCertificate(settings, opts))
-	checks = append(checks, checkTransports(settings)...)
-	checks = append(checks, checkBridge(ctx, settings))
-	checks = append(checks, checkEgress(ctx, settings))
-	checks = append(checks, checkSubscriptions(snap))
-	checks = append(checks, checkKernelNetwork()...)
+	checks = append(checks, env.checkDNS(ctx, settings)...)
+	checks = append(checks, env.checkPorts(settings)...)
+	checks = append(checks, checkCertificate(settings, n.opts))
+	checks = append(checks, env.checkTransports(settings)...)
+	checks = append(checks, env.runCheckBridge(ctx, settings))
+	checks = append(checks, env.checkEgress(ctx, settings))
+	checks = append(checks, checkSubscriptions(snap, n.opts.SubsDir))
+	checks = append(checks, env.checkKernelNetwork()...)
 	checks = append(checks, checkHysteriaBandwidth(settings))
-	checks = append(checks, checkHysteriaMasquerade(ctx, settings))
-	checks = append(checks, checkSwap())
+	checks = append(checks, env.checkHysteriaMasquerade(ctx, settings))
+	checks = append(checks, env.checkSwap())
 
 	return checks
 }
 
-func checkDaemon(ctx context.Context) Check {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+setup.DaemonAddr+"/healthz", nil)
+func (e doctorEnv) checkDaemon(ctx context.Context) Check {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+DaemonAddr+"/healthz", nil)
 	if err != nil {
 		return Check{Name: "daemon", Detail: err.Error()}
 	}
-	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	resp, err := e.httpDo(req)
 	if err != nil {
 		return Check{Name: "daemon", Detail: err.Error(), Fix: "restart the container"}
 	}
@@ -91,20 +131,19 @@ func checkDaemon(ctx context.Context) Check {
 	return Check{Name: "daemon", Pass: true, Detail: fmt.Sprintf("%d processes up (%s)", len(up), strings.Join(up, ", "))}
 }
 
-func checkConfigs(ctx context.Context, opts setup.Options) Check {
-	if err := setup.CheckConfigs(ctx, opts); err != nil {
+func (e doctorEnv) runCheckConfigs(ctx context.Context, opts setup.Options) Check {
+	if err := e.checkConfigs(ctx, opts); err != nil {
 		return Check{Name: "configs", Detail: err.Error(), Fix: "raw menu: rebuild, then read the daemon logs"}
 	}
 	return Check{Name: "configs", Pass: true, Detail: "sing-box check and nginx -t pass"}
 }
 
-func checkDNS(ctx context.Context, settings config.Settings) []Check {
+func (e doctorEnv) checkDNS(ctx context.Context, settings config.Settings) []Check {
 	domain := settings.Domain
 	checks := []Check{}
-	// An AAAA is optional, but a wrong one sends v6-preferring clients somewhere that is not this node.
-	if v6, err := net.DefaultResolver.LookupIP(ctx, "ip6", domain); err == nil && len(v6) > 0 {
+	if v6, err := e.lookupIP(ctx, "ip6", domain); err == nil && len(v6) > 0 {
 		c := Check{Name: "dns aaaa", Detail: domain + " -> " + v6[0].String()}
-		addrs, _ := net.InterfaceAddrs()
+		addrs, _ := e.interfaceAddrs()
 		for _, a := range addrs {
 			if n, ok := a.(*net.IPNet); ok && n.IP.Equal(v6[0]) {
 				c.Pass = true
@@ -116,7 +155,7 @@ func checkDNS(ctx context.Context, settings config.Settings) []Check {
 		}
 		checks = append(checks, c)
 	}
-	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", domain)
+	ips, err := e.lookupIP(ctx, "ip4", domain)
 	if err != nil {
 		return append(checks, Check{Name: "dns", Detail: domain + ": " + err.Error(), Fix: "check the A record and this host's resolver"})
 	}
@@ -135,27 +174,33 @@ func checkDNS(ctx context.Context, settings config.Settings) []Check {
 	return append(checks, Check{Name: "dns", Pass: true, Detail: detail})
 }
 
-func checkPorts() []Check {
-	var checks []Check
-	for _, p := range []struct {
+func (e doctorEnv) checkPorts(settings config.Settings) []Check {
+	ports := []struct {
 		name string
 		port string
 		udp  bool
-	}{{"port 80/tcp", "80", false}, {"port 443/tcp", "443", false}, {"port 443/udp", "443", true}} {
+	}{{"port 80/tcp", "80", false}, {"port 443/tcp", "443", false}}
+	if slices.Contains(config.ResolveProtocols(settings.Protocols), string(config.ProtoHysteria2)) {
+		ports = append(ports, struct {
+			name string
+			port string
+			udp  bool
+		}{"port 443/udp", "443", true})
+	}
+	var checks []Check
+	for _, p := range ports {
 		if p.udp {
-			if udpListens(p.port) {
+			if e.udpListens(p.port) {
 				checks = append(checks, Check{Name: p.name, Pass: true, Detail: "listening"})
 			} else {
 				checks = append(checks, Check{Name: p.name, Pass: false, Detail: "not listening", Fix: "check sing-box and the container restart"})
 			}
 			continue
 		}
-		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+p.port, 2*time.Second)
-		if err != nil {
+		if err := e.dialTCP("127.0.0.1:"+p.port, 2*time.Second); err != nil {
 			checks = append(checks, Check{Name: p.name, Pass: false, Detail: err.Error(), Fix: "check nginx inside the container"})
 			continue
 		}
-		_ = conn.Close()
 		checks = append(checks, Check{Name: p.name, Pass: true, Detail: "accepting"})
 	}
 	return checks
@@ -177,27 +222,26 @@ func checkCertificate(settings config.Settings, opts setup.Options) Check {
 	return Check{Name: "certificate", Pass: true, Detail: fmt.Sprintf("expires %s, %d days left", expires.Format(time.DateOnly), days)}
 }
 
-func checkTransports(settings config.Settings) []Check {
+func (e doctorEnv) checkTransports(settings config.Settings) []Check {
+	protos := config.ResolveProtocols(settings.Protocols)
 	var checks []Check
-	for _, proto := range settings.Protocols {
+	for _, proto := range protos {
 		port, ok := config.ProtocolPort(proto)
 		if !ok {
 			continue
 		}
-		conn, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), 2*time.Second)
-		if err != nil {
+		if err := e.dialTCP("127.0.0.1:"+strconv.Itoa(port), 2*time.Second); err != nil {
 			checks = append(checks, Check{Name: "transport " + proto, Pass: false, Detail: err.Error(), Fix: "check sing-box logs in /opt/uncut/data/logs"})
 			continue
 		}
-		_ = conn.Close()
 		checks = append(checks, Check{Name: "transport " + proto, Pass: true, Detail: "accepting on 127.0.0.1:" + strconv.Itoa(port)})
 	}
-	if slices.Contains(settings.Protocols, string(config.ProtoHysteria2)) && !udpListens(config.Hysteria2Port) {
+	if slices.Contains(protos, string(config.ProtoHysteria2)) && !e.udpListens(config.Hysteria2Port) {
 		checks = append(checks, Check{Name: "transport hysteria2", Pass: false, Detail: "udp " + config.Hysteria2Port + " not listening", Fix: "check sing-box logs"})
 	}
 	awgPort := strconv.Itoa(settings.AmneziaWGPort())
-	if slices.Contains(settings.Protocols, string(config.ProtoAmneziaWG)) {
-		if udpListens(awgPort) {
+	if slices.Contains(protos, string(config.ProtoAmneziaWG)) {
+		if e.udpListens(awgPort) {
 			checks = append(checks, Check{Name: "transport amneziawg", Pass: true, Detail: "udp " + awgPort + " listening"})
 		} else {
 			checks = append(checks, Check{Name: "transport amneziawg", Pass: false, Detail: "udp " + awgPort + " not listening", Fix: "check sing-box logs"})
@@ -206,23 +250,22 @@ func checkTransports(settings config.Settings) []Check {
 	return checks
 }
 
-func checkBridge(ctx context.Context, settings config.Settings) Check {
+func (e doctorEnv) runCheckBridge(ctx context.Context, settings config.Settings) Check {
 	if !settings.WebProxyEnabled() {
 		if settings.LocalMTProtoEnabled() {
-			if err := tproxy.CheckBackend(ctx, settings.WebProxyBackend()); err != nil {
+			if err := e.checkBackend(ctx, settings.WebProxyBackend()); err != nil {
 				return Check{Name: "tg bridge", Detail: err.Error(), Fix: "check mtproto-proxy.log"}
 			}
 			return Check{Name: "tg bridge", Pass: true, Detail: "backend only (exit)"}
 		}
 		return Check{Name: "tg bridge", Pass: true, Detail: "disabled"}
 	}
-	// CheckBridge retries for a starting daemon; a doctor run waits 10s at most.
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := tproxy.CheckBridge(ctx, settings.Domain, settings.WebProxySecret); err != nil {
+	if err := e.checkBridge(ctx, settings.Domain, settings.WebProxySecret); err != nil {
 		return Check{Name: "tg bridge", Detail: err.Error(), Fix: "check tproxy-server.log"}
 	}
-	if err := tproxy.CheckBackend(ctx, settings.WebProxyBackend()); err != nil {
+	if err := e.checkBackend(ctx, settings.WebProxyBackend()); err != nil {
 		fix := "check mtproto-proxy.log"
 		if settings.WebProxyCascaded() {
 			fix = "check sing-box.log"
@@ -235,8 +278,7 @@ func checkBridge(ctx context.Context, settings config.Settings) Check {
 	return Check{Name: "tg bridge", Pass: true, Detail: "page and backend answer"}
 }
 
-func checkSubscriptions(snap setup.Snapshot) Check {
-	dir := snap.Settings.SubsDir
+func checkSubscriptions(snap setup.Snapshot, dir string) Check {
 	fail := Check{Name: "subscriptions", Fix: "inspect the daemon logs and rebuild subscriptions"}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -257,7 +299,7 @@ func checkSubscriptions(snap setup.Snapshot) Check {
 		}
 		delete(files, c.SubHash)
 		data, err := os.ReadFile(filepath.Join(dir, c.SubHash))
-		if err != nil || string(data) != core.GenerateSubscriptionPayload(c, snap.Settings) {
+		if err != nil || string(data) != links.GenerateSubscriptionPayload(c, snap.Settings) {
 			mismatches++
 		}
 	}
@@ -268,15 +310,14 @@ func checkSubscriptions(snap setup.Snapshot) Check {
 	return Check{Name: "subscriptions", Pass: true, Detail: fmt.Sprintf("%d subscriptions verified", len(snap.Clients))}
 }
 
-func udpListens(port string) bool {
+func (e doctorEnv) udpListens(port string) bool {
 	num, err := strconv.Atoi(port)
 	if err != nil {
 		return false
 	}
 	hexPort := fmt.Sprintf("%04X", num)
-	// A dual-stack socket on :: shows up only in udp6.
 	for _, f := range []string{"/proc/net/udp", "/proc/net/udp6"} {
-		data, err := os.ReadFile(f)
+		data, err := e.readFile(f)
 		if err != nil {
 			continue
 		}
@@ -293,14 +334,13 @@ func udpListens(port string) bool {
 	return false
 }
 
-// checkKernelNetwork reads the socket-buffer and congestion sysctls host.sh sets; a skipped read (no /proc) is not a failure.
-func checkKernelNetwork() []Check {
+func (e doctorEnv) checkKernelNetwork() []Check {
 	var checks []Check
 
 	for _, buf := range []struct {
 		name, path string
 	}{{"kernel rmem_max", "/proc/sys/net/core/rmem_max"}, {"kernel wmem_max", "/proc/sys/net/core/wmem_max"}} {
-		data, err := os.ReadFile(buf.path)
+		data, err := e.readFile(buf.path)
 		if err != nil {
 			continue
 		}
@@ -322,7 +362,7 @@ func checkKernelNetwork() []Check {
 		})
 	}
 
-	ccData, err := os.ReadFile("/proc/sys/net/ipv4/tcp_congestion_control")
+	ccData, err := e.readFile("/proc/sys/net/ipv4/tcp_congestion_control")
 	if err == nil {
 		cc := strings.TrimSpace(string(ccData))
 		if cc != "bbr" {
@@ -345,7 +385,7 @@ func checkKernelNetwork() []Check {
 }
 
 func checkHysteriaBandwidth(settings config.Settings) Check {
-	if !slices.Contains(settings.Protocols, string(config.ProtoHysteria2)) {
+	if !slices.Contains(config.ResolveProtocols(settings.Protocols), string(config.ProtoHysteria2)) {
 		return Check{Name: "hysteria2 bandwidth", Pass: true, Detail: "hysteria2 disabled"}
 	}
 	if settings.Hysteria2UpMbps != "" && settings.Hysteria2DownMbps != "" {
@@ -362,8 +402,8 @@ func checkHysteriaBandwidth(settings config.Settings) Check {
 	}
 }
 
-func checkHysteriaMasquerade(ctx context.Context, settings config.Settings) Check {
-	if !slices.Contains(settings.Protocols, string(config.ProtoHysteria2)) {
+func (e doctorEnv) checkHysteriaMasquerade(ctx context.Context, settings config.Settings) Check {
+	if !slices.Contains(config.ResolveProtocols(settings.Protocols), string(config.ProtoHysteria2)) {
 		return Check{Name: "hysteria2 masquerade", Pass: true, Detail: "hysteria2 disabled"}
 	}
 	if settings.Hysteria2Obfs != "" {
@@ -373,7 +413,7 @@ func checkHysteriaMasquerade(ctx context.Context, settings config.Settings) Chec
 	if err != nil {
 		return Check{Name: "hysteria2 masquerade", Detail: err.Error()}
 	}
-	resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+	resp, err := e.httpDo(req)
 	if err != nil {
 		return Check{Name: "hysteria2 masquerade", Detail: err.Error(), Fix: "check nginx logs in /opt/uncut/data/logs"}
 	}
@@ -384,8 +424,8 @@ func checkHysteriaMasquerade(ctx context.Context, settings config.Settings) Chec
 	return Check{Name: "hysteria2 masquerade", Pass: true, Detail: "h3 probes get the same stock 404 as TCP"}
 }
 
-func checkSwap() Check {
-	data, err := os.ReadFile("/proc/swaps")
+func (e doctorEnv) checkSwap() Check {
+	data, err := e.readFile("/proc/swaps")
 	if err != nil {
 		return Check{Name: "swap", Pass: false, Detail: err.Error()}
 	}
@@ -402,7 +442,7 @@ func checkSwap() Check {
 }
 
 // checkEgress verifies exit IP and a 64 KB transfer under 2s through egress-probe to catch dead WARP or 16 KB freezes.
-func checkEgress(ctx context.Context, settings config.Settings) Check {
+func (e doctorEnv) checkEgress(ctx context.Context, settings config.Settings) Check {
 	via := "warp"
 	switch {
 	case settings.Upstream != "":
@@ -410,8 +450,6 @@ func checkEgress(ctx context.Context, settings config.Settings) Check {
 	case settings.Egress == "":
 		return Check{Name: "egress", Pass: true, Detail: "direct"}
 	}
-	proxy := &url.URL{Scheme: "socks5", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.EgressProbe))}
-	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}
 	fix := "raw menu: Maintenance, Rebuild & Reload Configs; WARP can ignore handshakes after a sing-box restart until the next reload"
 	if via == "upstream" {
 		fix = "check the upstream nodes: raw doctor there, and the links in raw set-upstream"
@@ -420,7 +458,7 @@ func checkEgress(ctx context.Context, settings config.Settings) Check {
 	if err != nil {
 		return Check{Name: "egress " + via, Detail: err.Error()}
 	}
-	resp, err := client.Do(req)
+	resp, err := e.egressDo(req)
 	if err != nil {
 		return Check{Name: "egress " + via, Detail: err.Error(), Fix: fix}
 	}
@@ -459,7 +497,7 @@ func checkEgress(ctx context.Context, settings config.Settings) Check {
 		if probe.rangeHdr != "" {
 			pReq.Header.Set("Range", probe.rangeHdr)
 		}
-		pResp, err := client.Do(pReq)
+		pResp, err := e.egressDo(pReq)
 		if err != nil {
 			lastFailure = fmt.Sprintf("64KB probe failed: %v", err)
 			continue

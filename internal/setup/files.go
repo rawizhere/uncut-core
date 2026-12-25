@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 
 	"github.com/rawizhere/uncut-core/internal/config"
-	"github.com/rawizhere/uncut-core/internal/core"
+	"github.com/rawizhere/uncut-core/internal/links"
 )
 
 type savedFile struct {
@@ -51,7 +51,9 @@ func (j *journal) update(path string, data []byte, mode os.FileMode, del bool) e
 	if del {
 		err = os.Remove(path)
 	} else {
-		err = config.WriteFileAtomic(path, data, mode)
+		if err = os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
+			err = config.WriteFileAtomic(path, data, mode)
+		}
 	}
 	if err != nil {
 		return err
@@ -87,11 +89,11 @@ func (j journal) rollback() error {
 	return errors.Join(errs...)
 }
 
-func (j *journal) publish(s config.Settings, clients []config.Client) error {
-	if err := os.MkdirAll(s.SubsDir, 0o755); err != nil {
+func (j *journal) publish(subsDir string, s config.Settings, clients []config.Client) error {
+	if err := os.MkdirAll(subsDir, 0o755); err != nil {
 		return err
 	}
-	entries, err := os.ReadDir(s.SubsDir)
+	entries, err := os.ReadDir(subsDir)
 	if err != nil {
 		return err
 	}
@@ -101,14 +103,14 @@ func (j *journal) publish(s config.Settings, clients []config.Client) error {
 			return errors.New("invalid or duplicate subscription name")
 		}
 		keep[c.SubHash] = true
-		data := []byte(core.GenerateSubscriptionPayload(c, s))
-		if err := j.replace(filepath.Join(s.SubsDir, c.SubHash), data, 0644); err != nil {
+		data := []byte(links.GenerateSubscriptionPayload(c, s))
+		if err := j.replace(filepath.Join(subsDir, c.SubHash), data, 0644); err != nil {
 			return err
 		}
 	}
 	for _, e := range entries {
 		if !e.IsDir() && !keep[e.Name()] {
-			if err := j.remove(filepath.Join(s.SubsDir, e.Name())); err != nil {
+			if err := j.remove(filepath.Join(subsDir, e.Name())); err != nil {
 				return err
 			}
 		}

@@ -4,32 +4,31 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 
 	"github.com/rawizhere/uncut-core/internal/config"
-	"github.com/rawizhere/uncut-core/internal/core"
-	"github.com/rawizhere/uncut-core/internal/db"
-	"github.com/rawizhere/uncut-core/internal/qrcode"
+	"github.com/rawizhere/uncut-core/internal/links"
 	"github.com/rawizhere/uncut-core/internal/setup"
 )
 
 // AddClient creates the client and rebuilds.
-func AddClient(ctx context.Context, store *db.Store, opts setup.Options, name string, protos []string) (*ClientView, error) {
+func (n *Node) AddClient(ctx context.Context, name string, protos []string) (*ClientView, error) {
 	if name == "" {
 		return nil, errors.New("client name is required")
 	}
 
-	settings, err := setup.Load(store, opts)
+	settings, err := n.LoadSettings()
 	if err != nil {
 		return nil, err
 	}
 
-	// An operator-passed --protocols is an explicit allowlist; none is a default snapshot.
-	client, err := core.AddClient(store, name, protos)
+	client, err := setup.AddClient(n.store, name, protos)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return nil, fmt.Errorf("rebuild configs: %w", err)
 	}
 
@@ -38,33 +37,16 @@ func AddClient(ctx context.Context, store *db.Store, opts setup.Options, name st
 }
 
 // RotateSub replaces the client's subscription token and rebuilds; the old subscription URL dies.
-func RotateSub(ctx context.Context, store *db.Store, opts setup.Options, name string) (*ClientView, error) {
-	client, err := findClient(store, name)
-	if err != nil {
-		return nil, err
-	}
-
-	settings, err := setup.Load(store, opts)
-	if err != nil {
-		return nil, err
-	}
-
-	client, err = core.RotateClientSub(store, client.UUID)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := setup.Reload(ctx); err != nil {
-		return nil, fmt.Errorf("rebuild configs: %w", err)
-	}
-
-	view := NewClientView(*client, settings.HTTPSHost(), settings.Transport)
-	return &view, nil
+func (n *Node) RotateSub(ctx context.Context, name string) (*ClientView, error) {
+	return n.mutateClient(ctx, name, func(c *config.Client) error {
+		c.SubHash = setup.RandomHex(16)
+		slog.Info("Client subscription rotated", "name", c.Name, "uuid", c.UUID)
+		return nil
+	})
 }
 
-// findClient resolves a client by exact name or UUID.
-func findClient(store *db.Store, name string) (*config.Client, error) {
-	clients, err := store.GetClients()
+func (n *Node) findClient(name string) (*config.Client, error) {
+	clients, err := n.store.GetClients()
 	if err != nil {
 		return nil, err
 	}
@@ -76,18 +58,40 @@ func findClient(store *db.Store, name string) (*config.Client, error) {
 	return nil, fmt.Errorf("client not found: %s", name)
 }
 
-// ClientQR renders the client's subscription URL and an ASCII QR code so operators can hand off subscriptions without sending links through messengers.
-func ClientQR(store *db.Store, opts setup.Options, name string) (subURL, qr string, err error) {
-	client, err := findClient(store, name)
+func (n *Node) mutateClient(ctx context.Context, name string, mutate func(*config.Client) error) (*ClientView, error) {
+	client, err := n.findClient(name)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := n.LoadSettings()
+	if err != nil {
+		return nil, err
+	}
+	if err := mutate(client); err != nil {
+		return nil, err
+	}
+	if err := n.store.AddClient(*client); err != nil {
+		return nil, fmt.Errorf("update client: %w", err)
+	}
+	if err := n.reloader.Reload(ctx); err != nil {
+		return nil, fmt.Errorf("rebuild configs: %w", err)
+	}
+	view := NewClientView(*client, settings.HTTPSHost(), settings.Transport)
+	return &view, nil
+}
+
+// ClientQR renders the client's subscription URL and an ASCII QR code.
+func (n *Node) ClientQR(name string) (subURL, qr string, err error) {
+	client, err := n.findClient(name)
 	if err != nil {
 		return "", "", err
 	}
-	settings, err := setup.Load(store, opts)
+	settings, err := n.LoadSettings()
 	if err != nil {
 		return "", "", err
 	}
 	subURL = settings.Transport.SubURL(settings.HTTPSHost(), client.SubHash)
-	qr, err = qrcode.GenerateASCII(subURL)
+	qr, err = links.RenderASCIIQR(subURL)
 	if err != nil {
 		return "", "", fmt.Errorf("render qr: %w", err)
 	}
@@ -95,24 +99,24 @@ func ClientQR(store *db.Store, opts setup.Options, name string) (subURL, qr stri
 }
 
 // ClientAWGConf renders a standard AmneziaWG .conf file for the named client.
-func ClientAWGConf(store *db.Store, opts setup.Options, name string) (string, error) {
-	client, err := findClient(store, name)
+func (n *Node) ClientAWGConf(name string) (string, error) {
+	client, err := n.findClient(name)
 	if err != nil {
 		return "", err
 	}
-	settings, err := setup.Load(store, opts)
+	settings, err := n.LoadSettings()
 	if err != nil {
 		return "", err
 	}
-	conf := core.GenerateAmneziaWGConf(*client, settings)
+	conf := links.GenerateAmneziaWGConf(*client, settings)
 	if conf == "" {
 		return "", fmt.Errorf("client %s has no AmneziaWG private key", client.Name)
 	}
 	return conf, nil
 }
 
-// SetClientProtocols makes an explicit allowlist: off stays off for the client.
-func SetClientProtocols(ctx context.Context, store *db.Store, opts setup.Options, name string, protocols []string) (*ClientView, error) {
+// SetClientProtocols sets an explicit protocol allowlist for one client.
+func (n *Node) SetClientProtocols(ctx context.Context, name string, protocols []string) (*ClientView, error) {
 	sanitized, err := config.CleanProtocols(protocols)
 	if err != nil {
 		return nil, err
@@ -120,99 +124,72 @@ func SetClientProtocols(ctx context.Context, store *db.Store, opts setup.Options
 	if len(sanitized) == 0 {
 		return nil, errors.New("at least one protocol is required; --inherit goes back to the server set")
 	}
-	client, err := findClient(store, name)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := core.UpdateClientProtocols(store, client.UUID, sanitized); err != nil {
-		return nil, err
-	}
-	if err := setup.Reload(ctx); err != nil {
-		return nil, fmt.Errorf("rebuild configs: %w", err)
-	}
-	return clientViewAfter(ctx, store, opts, client.UUID)
+	return n.mutateClient(ctx, name, func(c *config.Client) error {
+		c.Protocols = sanitized
+		c.ProtocolsExplicit = true
+		slog.Info("Client protocols updated", "name", c.Name, "uuid", c.UUID, "protocols", sanitized)
+		return nil
+	})
 }
 
-// InheritClientProtocols clears the explicit choice: the server's set flows again.
-func InheritClientProtocols(ctx context.Context, store *db.Store, opts setup.Options, name string) (*ClientView, error) {
-	client, err := findClient(store, name)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := core.InheritClientProtocols(store, client.UUID); err != nil {
-		return nil, err
-	}
-	if err := setup.Reload(ctx); err != nil {
-		return nil, fmt.Errorf("rebuild configs: %w", err)
-	}
-	return clientViewAfter(ctx, store, opts, client.UUID)
+// InheritClientProtocols clears the explicit choice so the server protocol set applies again.
+func (n *Node) InheritClientProtocols(ctx context.Context, name string) (*ClientView, error) {
+	return n.mutateClient(ctx, name, func(c *config.Client) error {
+		c.Protocols = nil
+		c.ProtocolsExplicit = false
+		slog.Info("Client protocols reset to inherit", "name", c.Name, "uuid", c.UUID)
+		return nil
+	})
 }
 
-// SetClientDisabled disables or re-enables a client while preserving its UUID, AWG keys, and subscription token.
-func SetClientDisabled(ctx context.Context, store *db.Store, opts setup.Options, name string, disabled bool) (*ClientView, error) {
-	client, err := findClient(store, name)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := core.SetClientDisabled(store, client.UUID, disabled); err != nil {
-		return nil, err
-	}
-	if err := setup.Reload(ctx); err != nil {
-		return nil, fmt.Errorf("rebuild configs: %w", err)
-	}
-	return clientViewAfter(ctx, store, opts, client.UUID)
+// SetClientDisabled disables or re-enables a client while keeping its UUID, keys, and token.
+func (n *Node) SetClientDisabled(ctx context.Context, name string, disabled bool) (*ClientView, error) {
+	return n.mutateClient(ctx, name, func(c *config.Client) error {
+		c.Disabled = disabled
+		slog.Info("Client state updated", "name", c.Name, "uuid", c.UUID, "disabled", disabled)
+		return nil
+	})
 }
 
-// SetClientEgress sets a per-client egress override ("direct" to bypass node WARP egress, or "inherit"/"" to follow the node).
-func SetClientEgress(ctx context.Context, store *db.Store, opts setup.Options, name, egress string) (*ClientView, error) {
-	client, err := findClient(store, name)
-	if err != nil {
-		return nil, err
+// SetClientEgress sets a per-client egress override ("direct" or "inherit"/"").
+func (n *Node) SetClientEgress(ctx context.Context, name, egress string) (*ClientView, error) {
+	egress = strings.ToLower(strings.TrimSpace(egress))
+	if egress == "inherit" {
+		egress = ""
 	}
-	if _, err := core.SetClientEgress(store, client.UUID, egress); err != nil {
-		return nil, err
+	if egress != "" && egress != "direct" {
+		return nil, fmt.Errorf("unsupported client egress %q: use direct or inherit", egress)
 	}
-	if err := setup.Reload(ctx); err != nil {
-		return nil, fmt.Errorf("rebuild configs: %w", err)
-	}
-	return clientViewAfter(ctx, store, opts, client.UUID)
+	return n.mutateClient(ctx, name, func(c *config.Client) error {
+		c.Egress = egress
+		slog.Info("Client egress updated", "name", c.Name, "uuid", c.UUID, "egress", egress)
+		return nil
+	})
 }
 
-func clientViewAfter(ctx context.Context, store *db.Store, opts setup.Options, uuid string) (*ClientView, error) {
-	client, err := store.GetClientByUUID(uuid)
-	if err != nil {
-		return nil, err
-	}
-	settings, err := setup.Load(store, opts)
-	if err != nil {
-		return nil, err
-	}
-	view := NewClientView(*client, settings.HTTPSHost(), settings.Transport)
-	return &view, nil
-}
-
-// DeleteClient removes the client by name or UUID, including its subscription files, and rebuilds the configs.
-func DeleteClient(ctx context.Context, store *db.Store, opts setup.Options, name string) error {
+// DeleteClient removes the client by name or UUID and rebuilds configs.
+func (n *Node) DeleteClient(ctx context.Context, name string) error {
 	if name == "" {
 		return errors.New("client name or UUID is required")
 	}
-	client, err := findClient(store, name)
+	client, err := n.findClient(name)
 	if err != nil {
 		return err
 	}
-	if err := core.DeleteClient(store, client.UUID); err != nil {
-		return err
+	if err := n.store.DeleteClient(client.UUID); err != nil {
+		return fmt.Errorf("delete client: %w", err)
 	}
-	return setup.Reload(ctx)
+	slog.Info("Client deleted", "name", client.Name, "uuid", client.UUID)
+	return n.reloader.Reload(ctx)
 }
 
-// ListClients returns the node's clients plus the fqdn and raw secret link builders need.
-func ListClients(ctx context.Context, store *db.Store, opts setup.Options) (*ClientList, error) {
-	settings, err := setup.Load(store, opts)
+// ListClients returns all clients plus the domain and raw MTProto secret.
+func (n *Node) ListClients(ctx context.Context) (*ClientList, error) {
+	settings, err := n.LoadSettings()
 	if err != nil {
 		return nil, err
 	}
-	clients, err := store.GetClients()
+	clients, err := n.store.GetClients()
 	if err != nil {
 		return nil, err
 	}

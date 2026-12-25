@@ -1,4 +1,4 @@
-package core
+package links
 
 import (
 	"encoding/base64"
@@ -11,7 +11,6 @@ import (
 	"github.com/rawizhere/uncut-core/internal/config"
 )
 
-// linkLabel builds the visible entry name: name-protocol[-tag]. It lives only in the URL fragment, so clients never send it to the server.
 func linkLabel(name, proto, tag string) string {
 	label := fmt.Sprintf("%s-%s", name, proto)
 	if IsValidTag(tag) {
@@ -20,7 +19,7 @@ func linkLabel(name, proto, tag string) string {
 	return label
 }
 
-// IsValidTag: 1-16 alnum/dash/underscore, safe in a URL fragment; anything else renders no tag.
+// IsValidTag reports whether s is 1-16 ASCII alphanumerics, dashes, or underscores safe in URL fragments.
 func IsValidTag(s string) bool {
 	if s == "" || len(s) > 16 {
 		return false
@@ -36,12 +35,9 @@ func IsValidTag(s string) bool {
 }
 
 func GenerateVLESSRealityLink(client config.Client, s config.Settings) string {
-	// Link SNI must match the stream splitter's map; the transport is its source.
-	sni := s.RealityServerName
-	// 8443 is the loopback reality inbound; external TCP port (default 443) reaches nginx SNI split.
 	return fmt.Sprintf(
 		"vless://%s@%s:%d?type=tcp&encryption=none&security=reality&pbk=%s&fp=%s&sni=%s&sid=%s&spx=%%2F&flow=xtls-rprx-vision#%s",
-		client.UUID, s.Domain, s.ExternalTLSPort(), s.RealityPubKey, s.Fingerprint, sni, s.RealityShortID, linkLabel(client.Name, "reality", s.Tag),
+		client.UUID, s.Domain, s.ExternalTLSPort(), s.RealityPubKey, s.Fingerprint, s.RealityServerName, s.RealityShortID, linkLabel(client.Name, "reality", s.Tag),
 	)
 }
 
@@ -51,57 +47,48 @@ func GenerateHysteria2Link(client config.Client, s config.Settings) string {
 		pass = client.UUID
 	}
 	link := fmt.Sprintf("hy2://%s@%s:443", pass, s.Domain)
-	// Obfs only when the node generated a password; params must match the inbound or the client hears silence.
 	if s.Hysteria2Obfs != "" {
 		link += "?obfs=salamander&obfs-password=" + s.Hysteria2Obfs
 	}
-	// mport only when the host has the DNAT range; a closed range would kill the whole link.
-	// hy2 URI spec wants a dash in the range (mport=20000-30000); the colon form is sing-box-server only.
 	if s.Hysteria2HopPorts != "" {
 		sep := "?"
 		if strings.Contains(link, "?") {
 			sep = "&"
 		}
-		link += sep + "mport=" + strings.ReplaceAll(s.Hysteria2HopPorts, ":", "-")
+		link += sep + "mport=" + config.FormatHopPortsForURI(s.Hysteria2HopPorts)
 	}
 	return link + "#" + linkLabel(client.Name, "hysteria2", s.Tag)
 }
 
 func GenerateVLESSWSLink(client config.Client, s config.Settings) string {
-	path := s.Transport.WSPath()
-	encodedPath := url.PathEscape(path)
-	// No ed: some converters drop early_data_header_name and build a dead ws outbound.
+	encodedPath := url.PathEscape(s.Transport.WS)
 	return fmt.Sprintf(
 		"vless://%s@%s:%d?type=ws&security=tls&path=%s&encryption=none&fp=%s#%s",
 		client.UUID, s.Domain, s.ExternalTLSPort(), encodedPath, s.Fingerprint, linkLabel(client.Name, "ws", s.Tag),
 	)
 }
 
-// xhttpExtra carries the client-side burst shaping: xmux keeps one long-lived
-// connection per host instead of a fan of fresh handshakes per request burst.
 func xhttpExtra() string {
 	extra, _ := json.Marshal(map[string]any{
 		"xmux": map[string]string{
 			"maxConcurrency":   "8-16",
 			"hMaxReusableSecs": "180-600",
 		},
-		"xPaddingBytes": "137-943",
+		"xPaddingBytes": config.XHTTPPaddingBytes,
 	})
 	return base64.RawURLEncoding.EncodeToString(extra)
 }
 
 func GenerateXHTTPStealthLink(client config.Client, s config.Settings) string {
-	path := s.Transport.XHTTPPath()
-	encodedPath := url.PathEscape(path)
+	encodedPath := url.PathEscape(s.Transport.XHTTP)
 	return fmt.Sprintf(
-		"vless://%s@%s:%d?type=xhttp&security=tls&path=%s&encryption=none&mode=packet-up&host=%s&fp=%s&extra=%s#%s",
-		client.UUID, s.Domain, s.ExternalTLSPort(), encodedPath, s.Domain, s.Fingerprint, xhttpExtra(), linkLabel(client.Name, "xhttp", s.Tag),
+		"vless://%s@%s:%d?type=xhttp&security=tls&path=%s&encryption=none&mode=%s&host=%s&fp=%s&extra=%s#%s",
+		client.UUID, s.Domain, s.ExternalTLSPort(), encodedPath, config.XHTTPMode, s.Domain, s.Fingerprint, xhttpExtra(), linkLabel(client.Name, "xhttp", s.Tag),
 	)
 }
 
 func GenerateVLESSHTTPUpgradeLink(client config.Client, s config.Settings) string {
-	path := s.Transport.UpgradePath()
-	encodedPath := url.PathEscape(path)
+	encodedPath := url.PathEscape(s.Transport.Upgrade)
 	return fmt.Sprintf(
 		"vless://%s@%s:%d?type=httpupgrade&security=tls&path=%s&encryption=none&host=%s&fp=%s#%s",
 		client.UUID, s.Domain, s.ExternalTLSPort(), encodedPath, s.Domain, s.Fingerprint, linkLabel(client.Name, "httpupgrade", s.Tag),
@@ -111,11 +98,11 @@ func GenerateVLESSHTTPUpgradeLink(client config.Client, s config.Settings) strin
 func GenerateVLESSGRPCLink(client config.Client, s config.Settings) string {
 	return fmt.Sprintf(
 		"vless://%s@%s:%d?type=grpc&security=tls&serviceName=%s&encryption=none&host=%s&fp=%s#%s",
-		client.UUID, s.Domain, s.ExternalTLSPort(), s.Transport.GRPCService(), s.Domain, s.Fingerprint, linkLabel(client.Name, "grpc", s.Tag),
+		client.UUID, s.Domain, s.ExternalTLSPort(), s.Transport.GRPC, s.Domain, s.Fingerprint, linkLabel(client.Name, "grpc", s.Tag),
 	)
 }
 
-// GenerateAmneziaWGLink renders the mihomo wireguard share link with the Amnezia 3.1 obfuscation params; a client without its private key (a peer seeded from outside) gets no link, since a half-known key builds a dead tunnel.
+// GenerateAmneziaWGLink renders a wireguard:// share link with AmneziaWG 3.1 obfuscation params.
 func GenerateAmneziaWGLink(client config.Client, s config.Settings) string {
 	a := client.AWG
 	if a == nil || a.PrivKey == "" {
@@ -142,7 +129,7 @@ func GenerateAmneziaWGLink(client config.Client, s config.Settings) string {
 		url.QueryEscape(a.PrivKey), s.Domain, s.AmneziaWGPort(), q.Encode(), linkLabel(client.Name, "amneziawg", s.Tag))
 }
 
-// GenerateAmneziaWGConf renders a standard AmneziaWG .conf file for routers (Keenetic, OpenWrt) and native AmneziaWG clients.
+// GenerateAmneziaWGConf renders a standard AmneziaWG .conf file for routers and native clients.
 func GenerateAmneziaWGConf(client config.Client, s config.Settings) string {
 	a := client.AWG
 	if a == nil || a.PrivKey == "" {
@@ -182,7 +169,7 @@ func GenerateAmneziaWGConf(client config.Client, s config.Settings) string {
 }
 
 func GenerateClientLinks(client config.Client, s config.Settings) []string {
-	links := make([]string, 0)
+	out := make([]string, 0)
 	for _, proto := range config.EffectiveProtocols(client, s.Protocols) {
 		var link string
 		switch config.InboundProtocol(proto) {
@@ -202,15 +189,15 @@ func GenerateClientLinks(client config.Client, s config.Settings) []string {
 			link = GenerateAmneziaWGLink(client, s)
 		}
 		if link != "" {
-			links = append(links, link)
+			out = append(out, link)
 		}
 	}
-	return links
+	return out
 }
 
 func GenerateSubscriptionPayload(client config.Client, s config.Settings) string {
-	links := GenerateClientLinks(client, s)
-	joined := strings.Join(links, "\n")
+	list := GenerateClientLinks(client, s)
+	joined := strings.Join(list, "\n")
 	if len(joined) > 0 {
 		joined += "\n"
 	}

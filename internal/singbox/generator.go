@@ -8,7 +8,6 @@ import (
 	"maps"
 	"net"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -18,12 +17,20 @@ import (
 	"github.com/rawizhere/uncut-core/internal/links"
 )
 
-func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, error) {
+// RenderOptions supplies external environment facts so sing-box config rendering stays pure.
+type RenderOptions struct {
+	InstallDir    string
+	HasCert       bool
+	RuleSetExists func(tag string) bool
+}
+
+func GenerateConfig(settings config.Settings, clients []config.Client, opts RenderOptions) ([]byte, error) {
+	installDir := cmp.Or(opts.InstallDir, "/opt/sing-box")
 	inbounds := make([]map[string]any, 0)
 	protos := config.ResolveProtocols(settings.Protocols)
 
 	for _, proto := range protos {
-		inbound, err := generateInbound(proto, settings, clients)
+		inbound, err := generateInbound(proto, settings, clients, installDir, opts.HasCert)
 		if err != nil {
 			return nil, fmt.Errorf("generate inbound for %s: %w", proto, err)
 		}
@@ -59,8 +66,8 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 		// First outbound is sing-box's default route, so every inbound leaves through the upstream.
 		out["outbounds"] = append(ups, map[string]any{"type": "direct", "tag": "direct"})
 		exit = "upstream"
-		out["route"] = ruBypassRoute(exit, settings.TelegramRoute, settings.WebProxyCascaded())
-		withRuleSets(out, settings, exit)
+		out["route"] = ruBypassRoute(exit, settings.TelegramRoute, settings.WebProxyCascaded(), opts.RuleSetExists)
+		withRuleSets(out, installDir, exit)
 	}
 	var endpoints []map[string]any
 	if settings.Upstream == "" && settings.Egress != "" {
@@ -79,8 +86,8 @@ func GenerateConfig(settings config.Settings, clients []config.Client) ([]byte, 
 		out["endpoints"] = endpoints
 	}
 	if exit == "warp" {
-		out["route"] = warpRoute(settings.TelegramRoute, clients)
-		withRuleSets(out, settings, exit)
+		out["route"] = warpRoute(settings.TelegramRoute, clients, opts.RuleSetExists)
+		withRuleSets(out, installDir, exit)
 	}
 	if exit != "direct" {
 		out["inbounds"] = append(inbounds, map[string]any{
@@ -204,12 +211,7 @@ func mtproxyInbound(settings config.Settings) map[string]any {
 	}
 }
 
-func generateInbound(proto string, settings config.Settings, clients []config.Client) (map[string]any, error) {
-
-	installDir := settings.InstallDir
-	if installDir == "" {
-		installDir = "/opt/sing-box"
-	}
+func generateInbound(proto string, settings config.Settings, clients []config.Client, installDir string, hasCert bool) (map[string]any, error) {
 
 	switch proto {
 	case string(config.ProtoVLESSWS):
@@ -222,7 +224,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 			"users":       users,
 			"transport": map[string]any{
 				"type":                   "ws",
-				"path":                   settings.Transport.WSPath(),
+				"path":                   settings.Transport.WS,
 				"max_early_data":         2048,
 				"early_data_header_name": "Sec-WebSocket-Protocol",
 			},
@@ -237,11 +239,10 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 			"listen_port": config.Ports.XHTTP,
 			"users":       users,
 			"transport": map[string]any{
-				"type": "xhttp",
-				"path": settings.Transport.XHTTPPath(),
-				// packet-up survives the nginx hop; stream-up stalls behind an h1 proxy.
-				"mode":                    "packet-up",
-				"x_padding_bytes":         "137-943",
+				"type":                    "xhttp",
+				"path":                    settings.Transport.XHTTP,
+				"mode":                    config.XHTTPMode,
+				"x_padding_bytes":         config.XHTTPPaddingBytes,
 				"no_sse_header":           true,
 				"sc_max_each_post_bytes":  1000000,
 				"sc_max_buffered_posts":   30,
@@ -259,7 +260,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 			"users":       users,
 			"transport": map[string]any{
 				"type": "httpupgrade",
-				"path": settings.Transport.UpgradePath(),
+				"path": settings.Transport.Upgrade,
 				"host": settings.Domain,
 			},
 		}, nil
@@ -274,7 +275,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 			"users":       users,
 			"transport": map[string]any{
 				"type":         "grpc",
-				"service_name": settings.Transport.GRPCService(),
+				"service_name": settings.Transport.GRPC,
 			},
 		}, nil
 
@@ -311,18 +312,13 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 		}, nil
 
 	case string(config.ProtoHysteria2):
+		if !hasCert {
+			return nil, nil
+		}
 		users := allowedUsers(clients, settings.Protocols, proto, func(c config.Client) map[string]string {
 			return map[string]string{"name": c.Name, "password": cmp.Or(c.Password, c.UUID)}
 		})
-		domain := settings.Domain
-		certPath := filepath.Join(installDir, "certs", "certificates", domain+".crt")
-		keyPath := filepath.Join(installDir, "certs", "certificates", domain+".key")
-		// sing-box refuses to start on a missing cert file and takes reality down with it; the inbound appears with the first certificate, as nginx's ssl server does.
-		for _, p := range []string{certPath, keyPath} {
-			if _, err := os.Stat(p); err != nil {
-				return nil, nil
-			}
-		}
+		certPath, keyPath := config.CertPaths(installDir, settings.Domain)
 
 		// sing-box requires a tls block even though the transport is QUIC; the LE cert keeps client verification honest.
 		inbound := map[string]any{
@@ -526,26 +522,19 @@ func upstreamOutbounds(setting string) ([]map[string]any, error) {
 // RuleSetDir holds the copies of the rule sets baked into the image; the Dockerfile downloads them there.
 const RuleSetDir = "/usr/share/uncut/rules"
 
-// remoteRuleSet is a list sing-box fetches itself, direct, and refreshes daily. Without a cached copy a failed
-// first download is fatal to sing-box, so the image's copy serves until the download works.
-func remoteRuleSet(tag, url string) map[string]any {
+func remoteRuleSet(tag, url string, exists func(string) bool) map[string]any {
 	rs := map[string]any{"type": "remote", "tag": tag, "format": "binary", "url": url,
 		"http_client": map[string]any{"detour": "direct"}, "update_interval": "24h"}
-	if p := filepath.Join(RuleSetDir, tag+".srs"); fileExists(p) {
-		rs["initial_path"] = p
+	if exists != nil && exists(tag) {
+		rs["initial_path"] = filepath.Join(RuleSetDir, tag+".srs")
 	}
 	return rs
 }
 
-func fileExists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
-}
-
 const ruBlockedURL = "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-blocked-all.srs"
 
-// withRuleSets adds DoH DNS (over upstream on entry nodes, direct encrypted DoH on exit nodes so WARP hiccups never break direct DNS) and cache.db across restarts.
-func withRuleSets(out map[string]any, settings config.Settings, exit string) {
+// withRuleSets adds DoH DNS and cache.db across restarts.
+func withRuleSets(out map[string]any, installDir, exit string) {
 	dohDetour := "direct"
 	if exit == "upstream" {
 		dohDetour = "upstream"
@@ -565,7 +554,7 @@ func withRuleSets(out map[string]any, settings config.Settings, exit string) {
 	}
 	out["dns"] = dnsCfg
 	out["experimental"] = map[string]any{"cache_file": map[string]any{
-		"enabled": true, "path": filepath.Join(cmp.Or(settings.InstallDir, "/opt/sing-box"), "cache.db"),
+		"enabled": true, "path": filepath.Join(cmp.Or(installDir, "/opt/sing-box"), "cache.db"),
 	}}
 }
 
@@ -628,7 +617,7 @@ var ipCheckDomains = []string{
 // Everything else, torrents and IP-checkers included, leaves through WARP, so unknown hosts, IP-harvesting probes, and abuse complaints never see the node's own address.
 // Clients with Egress == "direct" bypass WARP entirely (matched by auth_user on VLESS/Hysteria2 and source_ip_cidr on AmneziaWG).
 // When telegramRoute is enabled, Telegram CIDRs/domains and cascaded webproxy traffic (127.0.0.1:2398) also bypass WARP.
-func warpRoute(telegramRoute bool, clients []config.Client) map[string]any {
+func warpRoute(telegramRoute bool, clients []config.Client, ruleExists func(string) bool) map[string]any {
 	rules := []map[string]any{
 		{"action": "sniff"},
 	}
@@ -664,7 +653,7 @@ func warpRoute(telegramRoute bool, clients []config.Client) map[string]any {
 	rules = append(rules, map[string]any{"rule_set": "ru-blocked", "outbound": "direct"})
 	return map[string]any{
 		"default_domain_resolver": "doh",
-		"rule_set":                []map[string]any{remoteRuleSet("ru-blocked", ruBlockedURL)},
+		"rule_set":                []map[string]any{remoteRuleSet("ru-blocked", ruBlockedURL, ruleExists)},
 		"rules":                   rules,
 		"final":                   "warp",
 	}
@@ -672,7 +661,7 @@ func warpRoute(telegramRoute bool, clients []config.Client) map[string]any {
 
 // ruBypassRoute keeps a cascade entry node's Russian traffic local and sends blocked or foreign traffic upstream.
 // When telegramRoute is enabled, Telegram CIDRs/domains and cascaded webproxy traffic are pinned to upstream before RU rules.
-func ruBypassRoute(upstream string, telegramRoute, webproxyCascaded bool) map[string]any {
+func ruBypassRoute(upstream string, telegramRoute, webproxyCascaded bool, ruleExists func(string) bool) map[string]any {
 	var rules []map[string]any
 	if webproxyCascaded {
 		// Bypass sniff for opaque MTProto streams from local tproxy-server.
@@ -693,9 +682,9 @@ func ruBypassRoute(upstream string, telegramRoute, webproxyCascaded bool) map[st
 	return map[string]any{
 		"default_domain_resolver": "doh",
 		"rule_set": []map[string]any{
-			remoteRuleSet("ru-blocked", ruBlockedURL),
-			remoteRuleSet("ru-only", "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-only.srs"),
-			remoteRuleSet("geoip-ru", "https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/sing-box/rule-set-geoip/geoip-ru.srs"),
+			remoteRuleSet("ru-blocked", ruBlockedURL, ruleExists),
+			remoteRuleSet("ru-only", "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-only.srs", ruleExists),
+			remoteRuleSet("geoip-ru", "https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/sing-box/rule-set-geoip/geoip-ru.srs", ruleExists),
 		},
 		"rules": rules,
 		// Explicit: the AWG endpoint also counts as an outbound, so the default route is not guaranteed.

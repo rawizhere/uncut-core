@@ -6,17 +6,46 @@ import (
 	"testing"
 
 	"github.com/rawizhere/uncut-core/internal/db"
+	"github.com/rawizhere/uncut-core/internal/setup"
 )
 
-func TestSetDNSValidation(t *testing.T) {
-	store, err := db.New(filepath.Join(t.TempDir(), "uncut.db"))
+type stubReloader struct {
+	reloads [][]string
+	forced  int
+	err     error
+}
+
+func (r *stubReloader) Reload(_ context.Context, restart ...string) error {
+	r.reloads = append(r.reloads, restart)
+	return r.err
+}
+
+func (r *stubReloader) ForceReload(_ context.Context) error {
+	r.forced++
+	return r.err
+}
+
+func newTestNode(t *testing.T) (*Node, *db.Store, *stubReloader) {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := db.New(filepath.Join(dir, "uncut.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = store.Close() }()
+	t.Cleanup(func() { _ = store.Close() })
+	if err := store.SetSetting("domain", "node.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	rel := &stubReloader{}
+	opts := setup.DefaultOptions(dir, dir)
+	return New(store, opts, rel), store, rel
+}
+
+func TestSetDNSValidation(t *testing.T) {
+	node, store, rel := newTestNode(t)
 
 	// Invalid AWG DNS must not partially persist dns_upstreams.
-	err = SetDNS(context.Background(), store, DNSUpdate{
+	err := node.SetDNS(context.Background(), DNSUpdate{
 		SetUpstreams: true,
 		Upstreams:    []string{"tls://9.9.9.9"},
 		SetAWGDNS:    true,
@@ -28,21 +57,28 @@ func TestSetDNSValidation(t *testing.T) {
 	if got, _ := store.GetSetting("dns_upstreams"); got != "" {
 		t.Fatalf("expected dns_upstreams untouched on validation error, got %q", got)
 	}
+	if len(rel.reloads) != 0 {
+		t.Fatalf("expected no reload on validation error, got %d", len(rel.reloads))
+	}
 
 	// Corefile injection chars must be rejected.
 	for _, bad := range []string{"", "tls://9.9.9.9#bad", `tls://9.9.9.9"`, "tls://9.9.9.9,tls://8.8.8.8", "tls://9.9.9.9{"} {
-		if err := SetDNS(context.Background(), store, DNSUpdate{SetUpstreams: true, Upstreams: []string{bad}}); err == nil {
+		if err := node.SetDNS(context.Background(), DNSUpdate{SetUpstreams: true, Upstreams: []string{bad}}); err == nil {
 			t.Errorf("expected error for invalid upstream %q", bad)
 		}
 	}
 
-	// Leading/trailing whitespace is trimmed; SetDNS returns reload error (no daemon in test) after saving.
-	_ = SetDNS(context.Background(), store, DNSUpdate{
+	if err := node.SetDNS(context.Background(), DNSUpdate{
 		SetUpstreams: true,
 		Upstreams:    []string{" tls://9.9.9.9 ", " tls://8.8.8.8"},
 		SetAWGDNS:    true,
 		AWGDNS:       []string{"9.9.9.9", " 149.112.112.112 "},
-	})
+	}); err != nil {
+		t.Fatalf("SetDNS failed: %v", err)
+	}
+	if len(rel.reloads) != 1 {
+		t.Fatalf("expected 1 reload, got %d", len(rel.reloads))
+	}
 	if got, _ := store.GetSetting("dns_upstreams"); got != "tls://9.9.9.9,tls://8.8.8.8" {
 		t.Fatalf("unexpected saved dns_upstreams: %q", got)
 	}

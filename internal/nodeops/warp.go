@@ -1,4 +1,4 @@
-package core
+package nodeops
 
 import (
 	"bytes"
@@ -9,11 +9,12 @@ import (
 	"time"
 
 	"github.com/rawizhere/uncut-core/internal/config"
+	"github.com/rawizhere/uncut-core/internal/setup"
 )
 
-// RegisterWARP creates a free Cloudflare WARP device and returns the WireGuard account sing-box needs to exit through it.
-func RegisterWARP(ctx context.Context) (config.WARPAccount, error) {
-	priv, pub, err := randomWGKeyPair()
+// registerWARP creates a Cloudflare WARP device and returns the WireGuard account sing-box needs.
+func registerWARP(ctx context.Context) (config.WARPAccount, error) {
+	priv, pub, err := setup.RandomWGKeyPair()
 	if err != nil {
 		return config.WARPAccount{}, err
 	}

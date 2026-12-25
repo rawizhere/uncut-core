@@ -1,4 +1,4 @@
-package core
+package setup
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rawizhere/uncut-core/internal/config"
 	"github.com/rawizhere/uncut-core/internal/db"
 )
 
@@ -26,9 +27,7 @@ var ErrNoIPDetected = errors.New("failed to detect public IPv4 from all endpoint
 func GetPublicIPv4(ctx context.Context, client *http.Client) (string, error) {
 	httpClient := client
 	if httpClient == nil {
-		httpClient = &http.Client{
-			Timeout: 3 * time.Second,
-		}
+		httpClient = &http.Client{Timeout: 3 * time.Second}
 	}
 
 	for _, endpoint := range DefaultIPEndpoints {
@@ -65,10 +64,10 @@ func SyncServerIP(ctx context.Context, store *db.Store, client *http.Client, for
 		return "", false, fmt.Errorf("detect public ip: %w", err)
 	}
 
-	savedIP, _ := store.GetSetting("server_ip")
+	savedIP, _ := store.GetSetting(config.KeyServerIP)
 
 	if force || savedIP != currentIP {
-		if err := store.SetSetting("server_ip", currentIP); err != nil {
+		if err := store.SetSetting(config.KeyServerIP, currentIP); err != nil {
 			return "", false, fmt.Errorf("save server_ip setting: %w", err)
 		}
 

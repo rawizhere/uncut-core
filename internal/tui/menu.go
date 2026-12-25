@@ -9,27 +9,24 @@ import (
 
 	"github.com/charmbracelet/huh"
 	"github.com/rawizhere/uncut-core/internal/config"
-	"github.com/rawizhere/uncut-core/internal/core"
-	"github.com/rawizhere/uncut-core/internal/db"
+	"github.com/rawizhere/uncut-core/internal/links"
 	"github.com/rawizhere/uncut-core/internal/nodeops"
-	"github.com/rawizhere/uncut-core/internal/qrcode"
 	"github.com/rawizhere/uncut-core/internal/setup"
 	"github.com/rawizhere/uncut-core/internal/system"
 )
 
 // Menu is the human front-end; every change goes through nodeops, same as the CLI.
 type Menu struct {
-	store *db.Store
-	opts  setup.Options
+	node *nodeops.Node
 }
 
-func NewMenu(store *db.Store, opts setup.Options) *Menu {
-	return &Menu{store: store, opts: opts}
+func NewMenu(node *nodeops.Node) *Menu {
+	return &Menu{node: node}
 }
 
 // loaded reads the settings fresh each time, so a screen never shows a copy from before a nodeops change.
 func (m *Menu) loaded() *config.Settings {
-	s, err := setup.Load(m.store, m.opts)
+	s, err := m.node.LoadSettings()
 	if err != nil {
 		return nil
 	}
@@ -116,12 +113,12 @@ func (m *Menu) Run(ctx context.Context) error {
 
 // showStatus is the human view of the same nodeops.GetInfo that `raw info` prints, plus host metrics.
 func (m *Menu) showStatus() {
-	info, err := nodeops.GetInfo(m.store, m.opts)
+	info, err := m.node.GetInfo()
 	if err != nil {
 		fmt.Printf("\nFailed to load node state: %v\n", err)
 		return
 	}
-	host := system.GetHostMetrics(m.opts.DataDir)
+	host := system.GetHostMetrics(m.node.Options().DataDir)
 
 	fmt.Println("\n==================================")
 	fmt.Printf("Server Hostname: %s\n", info.Domain)
@@ -159,24 +156,26 @@ func (m *Menu) manageProtocols(ctx context.Context) {
 		}
 	}
 
+	curr := m.current()
+	tlsPort := curr.ExternalTLSPort()
 	var options []huh.Option[string]
 	for _, p := range config.DefaultProtocols {
 		label := string(p)
 		switch p {
 		case config.ProtoVLESSReality:
-			label = "VLESS Reality (:443 TCP via SNI split)"
+			label = fmt.Sprintf("VLESS Reality (:%d TCP via SNI split)", tlsPort)
 		case config.ProtoHysteria2:
 			label = "Hysteria2 (:443 UDP)"
 		case config.ProtoXHTTPStealth:
-			label = "VLESS XHTTP Stealth (:443 TCP via Nginx)"
+			label = fmt.Sprintf("VLESS XHTTP Stealth (:%d TCP via Nginx)", tlsPort)
 		case config.ProtoVLESSWS:
-			label = "VLESS WebSocket (:443 TCP via Nginx)"
+			label = fmt.Sprintf("VLESS WebSocket (:%d TCP via Nginx)", tlsPort)
 		case config.ProtoVLESSHTTPUpgrade:
-			label = "VLESS HTTPUpgrade (:443 TCP via Nginx)"
+			label = fmt.Sprintf("VLESS HTTPUpgrade (:%d TCP via Nginx)", tlsPort)
 		case config.ProtoVLESSGRPC:
-			label = "VLESS gRPC (:443 TCP via Nginx)"
+			label = fmt.Sprintf("VLESS gRPC (:%d TCP via Nginx)", tlsPort)
 		case config.ProtoAmneziaWG:
-			label = fmt.Sprintf("AmneziaWG (UDP %d)", m.current().AmneziaWGPort())
+			label = fmt.Sprintf("AmneziaWG (UDP %d)", curr.AmneziaWGPort())
 		}
 		options = append(options, huh.NewOption(label, string(p)))
 	}
@@ -199,7 +198,7 @@ func (m *Menu) manageProtocols(ctx context.Context) {
 		return
 	}
 
-	applied, err := nodeops.SetProtocols(ctx, m.store, m.opts, selected)
+	applied, err := m.node.SetProtocols(ctx, selected)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
@@ -237,7 +236,7 @@ func (m *Menu) changeDomain(ctx context.Context) {
 	}
 
 	fmt.Printf("\nRequesting TLS certificate for %s...\n", newDomain)
-	if err := nodeops.ChangeDomain(ctx, m.store, m.opts, newDomain); err != nil {
+	if err := m.node.ChangeDomain(ctx, newDomain); err != nil {
 		fmt.Printf("Failed to update domain: %v\n\n", err)
 		return
 	}
@@ -259,7 +258,7 @@ func (m *Menu) changeRealitySNI(ctx context.Context) {
 		return
 	}
 
-	rev, err := nodeops.SetRealitySNI(ctx, m.store, m.opts, newSNI)
+	rev, err := m.node.SetRealitySNI(ctx, newSNI)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
@@ -280,7 +279,7 @@ func (m *Menu) rotatePaths(ctx context.Context) {
 		return
 	}
 
-	rev, err := nodeops.RotatePaths(ctx, m.store, m.opts)
+	rev, err := m.node.RotatePaths(ctx)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
@@ -305,7 +304,7 @@ func (m *Menu) runSpeedtest(ctx context.Context) {
 }
 
 func (m *Menu) showTGSecret() {
-	info, err := nodeops.GetInfo(m.store, m.opts)
+	info, err := m.node.GetInfo()
 	if err != nil {
 		fmt.Printf("\nFailed to load node state: %v\n", err)
 		return
@@ -313,7 +312,7 @@ func (m *Menu) showTGSecret() {
 
 	fmt.Println("\n=== Telegram Web Proxy ===")
 	fmt.Printf("Host:       %s\n", info.Domain)
-	fmt.Printf("Port:       443\n")
+	fmt.Printf("Port:       %d\n", info.TLSPort)
 	if info.WebProxyURL != "" {
 		fmt.Printf("Web proxy:  %s\n", info.WebProxyURL)
 		fmt.Printf("Bridge URL: %s\n", info.BridgeURL)
@@ -336,7 +335,7 @@ func (m *Menu) changeMTProtoTLS(ctx context.Context) {
 	if err := form.Run(); err != nil {
 		return
 	}
-	result, err := nodeops.SetMTProtoTLSDomain(ctx, m.store, m.opts, input)
+	result, err := m.node.SetMTProtoTLSDomain(ctx, input)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
@@ -350,7 +349,7 @@ func (m *Menu) changeMTProtoTLS(ctx context.Context) {
 
 // printQR prints the URL as an ASCII QR code; an unencodable URL just prints nothing.
 func printQR(url string) {
-	if qr, err := qrcode.GenerateASCII(url); err == nil {
+	if qr, err := links.RenderASCIIQR(url); err == nil {
 		fmt.Println(qr)
 	}
 }
@@ -391,7 +390,7 @@ func (m *Menu) setHysteriaBandwidth(ctx context.Context) {
 		fmt.Println("Invalid download bandwidth")
 		return
 	}
-	if err := nodeops.SetHysteria2Bandwidth(ctx, m.store, m.opts, up, down); err != nil {
+	if err := m.node.SetHysteria2Bandwidth(ctx, up, down); err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
 	}
@@ -433,7 +432,7 @@ func (m *Menu) setHysteriaObfs(ctx context.Context) {
 	switch action {
 	case "clear":
 	case "generate":
-		password = core.RandomHex(16)
+		password = setup.RandomHex(16)
 		fmt.Printf("Generated obfs password: %s\n", password)
 	case "custom":
 		var custom string
@@ -444,7 +443,7 @@ func (m *Menu) setHysteriaObfs(ctx context.Context) {
 	}
 
 	fmt.Println("This kills issued hy2 links until clients refresh their subscription.")
-	if err := nodeops.SetHysteria2Obfs(ctx, m.store, m.opts, password); err != nil {
+	if err := m.node.SetHysteria2Obfs(ctx, password); err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
 	}
@@ -497,17 +496,13 @@ func (m *Menu) setHysteriaHopPorts(ctx context.Context) {
 		return
 	}
 
-	applied, err := nodeops.SetHysteria2HopPorts(ctx, m.store, m.opts, storeValue)
+	applied, err := m.node.SetHysteria2HopPorts(ctx, storeValue)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
 	}
-	awgFlag := ""
-	if awgPort := s.AmneziaWGPort(); awgPort != config.DefaultAmneziaWGPort {
-		awgFlag = fmt.Sprintf(" AWGPORT=%d", awgPort)
-	}
 	fmt.Printf("\nHysteria 2 hop ports set to %s; configs rebuilt.\n", applied)
-	fmt.Printf("Apply it on the host: HOP=%s%s deployments/host.sh\n", applied, awgFlag)
+	fmt.Printf("Apply it on the host: %s\n", config.HostApplyCommand(m.current()))
 	fmt.Println("hy2:// links already issued carry the old mport= range and must be re-issued.")
 }
 
@@ -542,16 +537,17 @@ func (m *Menu) setAmneziaWGPort(ctx context.Context) {
 		return
 	}
 
-	if err := nodeops.SetAmneziaWGPort(ctx, m.store, m.opts, port); err != nil {
+	if err := m.node.SetAmneziaWGPort(ctx, port); err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
 	}
 	if port == 0 {
 		fmt.Printf("\nAmneziaWG port reset to the default %d; configs rebuilt.\n", config.DefaultAmneziaWGPort)
+		fmt.Printf("Apply it on the host: %s\n", config.HostApplyCommand(m.current()))
 		return
 	}
 	fmt.Printf("\nAmneziaWG port set to %d; configs rebuilt.\n", port)
-	fmt.Printf("Open it on the host: AWGPORT=%d deployments/host.sh\n", port)
+	fmt.Printf("Open it on the host: %s\n", config.HostApplyCommand(m.current()))
 	fmt.Println("wireguard:// links already issued carry the old port and must be re-issued.")
 }
 
@@ -587,17 +583,18 @@ func (m *Menu) setTLSPort(ctx context.Context) {
 		return
 	}
 
-	applied, err := nodeops.SetTLSPort(ctx, m.store, m.opts, port)
+	applied, err := m.node.SetTLSPort(ctx, port)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
 	}
 	if applied == config.DefaultTLSPort {
 		fmt.Printf("\nExternal TLS port reset to %d; subscriptions rebuilt.\n", applied)
+		fmt.Printf("Apply it on the host: %s\n", config.HostApplyCommand(m.current()))
 		return
 	}
 	fmt.Printf("\nExternal TLS port set to %d; subscriptions rebuilt.\n", applied)
-	fmt.Printf("Open and redirect it on the host: TLSPORT=%d deployments/host.sh\n", applied)
+	fmt.Printf("Open and redirect it on the host: %s\n", config.HostApplyCommand(m.current()))
 }
 
 func (m *Menu) toggleWebProxy(ctx context.Context) {
@@ -617,7 +614,7 @@ func (m *Menu) toggleWebProxy(ctx context.Context) {
 	if err := cForm.Run(); err != nil || !confirm {
 		return
 	}
-	if err := nodeops.SetWebProxyEnabled(ctx, m.store, m.opts, !enabled); err != nil {
+	if err := m.node.SetWebProxyEnabled(ctx, !enabled); err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
 	}

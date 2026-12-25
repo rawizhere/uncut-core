@@ -235,17 +235,18 @@ func (s *Supervisor) RemoveProcess(name string) {
 	}
 }
 
-func (s *Supervisor) ReloadSingBox() error {
+// SignalProcess sends sig to a running managed process by name.
+func (s *Supervisor) SignalProcess(name string, sig os.Signal) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	mp, ok := s.processes["sing-box"]
+	mp, ok := s.processes[name]
 
 	if !ok || !mp.Running || mp.Cmd == nil || mp.Cmd.Process == nil {
-		return fmt.Errorf("sing-box is not running")
+		return fmt.Errorf("%s is not running", name)
 	}
 
-	slog.Info("Reloading sing-box configuration via SIGHUP", "pid", mp.Cmd.Process.Pid)
-	return mp.Cmd.Process.Signal(syscall.SIGHUP)
+	slog.Info("Signaling managed process", "process", name, "signal", sig.String(), "pid", mp.Cmd.Process.Pid)
+	return mp.Cmd.Process.Signal(sig)
 }
 
 func (s *Supervisor) RestartProcess(name string) error {
@@ -293,12 +294,6 @@ func (s *Supervisor) RestartProcess(name string) error {
 		return fmt.Errorf("failed to start %s", name)
 	}
 	return nil
-}
-
-func (s *Supervisor) ReloadNginx() error {
-	slog.Info("Reloading nginx configuration")
-	cmd := exec.Command("nginx", "-s", "reload")
-	return cmd.Run()
 }
 
 // watchProbes kills processes that stopped serving: restart-on-exit cannot see a hung process, a TLS handshake can.

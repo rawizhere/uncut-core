@@ -17,7 +17,7 @@ func TestTelegramRouteCascadeEntry(t *testing.T) {
 	}
 
 	t.Run("off preserves default behavior", func(t *testing.T) {
-		raw, err := singbox.GenerateConfig(base, nil)
+		raw, err := singbox.GenerateConfig(base, nil, singbox.RenderOptions{})
 		if err != nil {
 			t.Fatalf("GenerateConfig: %v", err)
 		}
@@ -45,7 +45,7 @@ func TestTelegramRouteCascadeEntry(t *testing.T) {
 	t.Run("on adds webproxy-cascade inbound and upstream telegram rules", func(t *testing.T) {
 		s := base
 		s.TelegramRoute = true
-		raw, err := singbox.GenerateConfig(s, nil)
+		raw, err := singbox.GenerateConfig(s, nil, singbox.RenderOptions{})
 		if err != nil {
 			t.Fatalf("GenerateConfig: %v", err)
 		}
@@ -102,7 +102,7 @@ func TestTelegramRouteCascadeEntry(t *testing.T) {
 		s := base
 		s.TelegramRoute = true
 		s.WebProxyDisabled = true
-		raw, err := singbox.GenerateConfig(s, nil)
+		raw, err := singbox.GenerateConfig(s, nil, singbox.RenderOptions{})
 		if err != nil {
 			t.Fatalf("GenerateConfig: %v", err)
 		}
@@ -141,7 +141,7 @@ func TestTelegramRouteWARPExit(t *testing.T) {
 	}
 
 	t.Run("off preserves default WARP routing", func(t *testing.T) {
-		raw, err := singbox.GenerateConfig(base, nil)
+		raw, err := singbox.GenerateConfig(base, nil, singbox.RenderOptions{})
 		if err != nil {
 			t.Fatalf("GenerateConfig: %v", err)
 		}
@@ -180,7 +180,7 @@ func TestTelegramRouteWARPExit(t *testing.T) {
 	t.Run("on bypasses WARP for telegram CIDRs, domains, and cascaded webproxy", func(t *testing.T) {
 		s := base
 		s.TelegramRoute = true
-		raw, err := singbox.GenerateConfig(s, nil)
+		raw, err := singbox.GenerateConfig(s, nil, singbox.RenderOptions{})
 		if err != nil {
 			t.Fatalf("GenerateConfig: %v", err)
 		}
@@ -235,7 +235,7 @@ func TestTelegramRouteWARPExit(t *testing.T) {
 				AWG:      &config.ClientAWG{PubKey: "pk3", PSK: "psk3", IP: "10.8.0.4/32"},
 			},
 		}
-		raw, err := singbox.GenerateConfig(base, clients)
+		raw, err := singbox.GenerateConfig(base, clients, singbox.RenderOptions{})
 		if err != nil {
 			t.Fatalf("GenerateConfig: %v", err)
 		}

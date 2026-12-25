@@ -1,34 +1,25 @@
 package nginx_test
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/rawizhere/uncut-core/internal/config"
 	"github.com/rawizhere/uncut-core/internal/nginx"
 	"github.com/rawizhere/uncut-core/internal/transport"
 )
 
 func TestServerConfigBlocksPreviewBotsOnSubscriptions(t *testing.T) {
-	dir := t.TempDir()
-	certDir := filepath.Join(dir, "certs", "certificates")
-	if err := os.MkdirAll(certDir, 0o755); err != nil {
-		t.Fatalf("mkdir certs: %v", err)
-	}
-	for _, ext := range []string{".crt", ".key"} {
-		if err := os.WriteFile(filepath.Join(certDir, "node.example.com"+ext), []byte("stub"), 0o600); err != nil {
-			t.Fatalf("write stub cert: %v", err)
-		}
-	}
-
-	cfg := nginx.GenerateServerConfig(nginx.GeneratorOptions{
-		Domain:     "node.example.com",
-		InstallDir: dir,
-		SubsDir:    filepath.Join(dir, "subs"),
-		LogDir:     filepath.Join(dir, "logs"),
-		WebRoot:    filepath.Join(dir, "www"),
-		Transport:  transport.Generate(),
+	cfg := nginx.GenerateServerConfig(nginx.RenderOptions{
+		Settings: config.Settings{
+			Domain:    "node.example.com",
+			Transport: transport.Generate(),
+		},
+		InstallDir: "/opt/sing-box",
+		SubsDir:    "/var/www/cdn/subs",
+		LogDir:     "/opt/uncut/data/logs/nginx",
+		WebRoot:    "/var/www/html",
+		HasCert:    true,
 	})
 
 	for _, want := range []string{

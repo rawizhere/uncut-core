@@ -153,13 +153,27 @@ const DefaultPublicDir = "/srv/tproxy-site"
 // DefaultBackend is the loopback mtproto-proxy only tproxy itself may reach.
 var DefaultBackend = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.MTProtoBridge))
 
-// Files renders the tproxy config and profiles by path; tproxy reads them only at startup, so the caller restarts it when they change.
-func Files(installDir, domain, secret, backend, publicDir string) (map[string][]byte, error) {
+// EnsureRuntimeFiles creates the tproxy directory, public site index, and 32-byte token.key on disk.
+func EnsureRuntimeFiles(installDir, publicDir string) error {
 	tproxyDir := filepath.Join(installDir, "tproxy")
 	if err := os.MkdirAll(tproxyDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create tproxy dir: %w", err)
+		return fmt.Errorf("create tproxy dir: %w", err)
 	}
+	if publicDir == "" {
+		publicDir = DefaultPublicDir
+	}
+	if err := ensureSiteIndex(publicDir); err != nil {
+		return fmt.Errorf("ensure tproxy site index: %w", err)
+	}
+	if err := ensureTokenKey(filepath.Join(tproxyDir, "token.key")); err != nil {
+		return fmt.Errorf("ensure tproxy token key: %w", err)
+	}
+	return nil
+}
 
+// Files renders the tproxy config and profiles by path with no filesystem side effects.
+func Files(installDir, domain, secret, backend, publicDir string) (map[string][]byte, error) {
+	tproxyDir := filepath.Join(installDir, "tproxy")
 	if backend == "" {
 		backend = DefaultBackend
 	}
@@ -169,14 +183,6 @@ func Files(installDir, domain, secret, backend, publicDir string) (map[string][]
 
 	profilesFile := filepath.Join(tproxyDir, "profiles.json")
 	configFile := filepath.Join(tproxyDir, "config.json")
-
-	// tproxy-server refuses to start without an index in public_dir and a persistent 32-byte token.key.
-	if err := ensureSiteIndex(publicDir); err != nil {
-		return nil, fmt.Errorf("ensure tproxy site index: %w", err)
-	}
-	if err := ensureTokenKey(filepath.Join(tproxyDir, "token.key")); err != nil {
-		return nil, fmt.Errorf("ensure tproxy token key: %w", err)
-	}
 
 	profiles := ProfilesConfig{
 		Profiles: []Profile{
