@@ -39,6 +39,7 @@ func (a *cliApp) close() {
 		_ = a.store.Close()
 		a.store = nil
 	}
+	a.node = nil
 }
 
 func (a *cliApp) hostHint() string {
@@ -73,12 +74,7 @@ func newRootCmd(app *cliApp) *cobra.Command {
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
 			app.opts = setup.DefaultOptions(app.dataDir, app.installDir)
 			if skipsStore(cmd) {
-				if app.node == nil {
-					app.node = nodeops.New(nil, app.opts, app.reloader)
-				}
-				return nil
-			}
-			if app.node != nil {
+				app.node = nodeops.New(nil, app.opts, app.reloader)
 				return nil
 			}
 			_ = os.MkdirAll(app.dataDir, 0755)
@@ -243,6 +239,7 @@ func (a *cliApp) daemonCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
 
+			// Reap orphaned children when running as container PID 1.
 			if os.Getpid() == 1 {
 				sigChld := make(chan os.Signal, 16)
 				signal.Notify(sigChld, syscall.SIGCHLD)
@@ -299,9 +296,13 @@ func (a *cliApp) singboxVersionCmd() *cobra.Command {
 			target := strings.TrimPrefix(args[0], "v")
 			fmt.Println("Note: upstream shtorm-7 binaries do not include the local muxfix patch and shadow the image binary until `raw singbox-version --reset`.")
 			fmt.Printf("Downloading and installing %s...\n", target)
-			if err := a.node.SwitchSingbox(ctx, target); err != nil {
-				fmt.Printf("Sing-box install/reload error: %v\n", err)
+			installed, err := a.node.SwitchSingbox(ctx, target)
+			if !installed && err != nil {
 				return err
+			}
+			if installed && err != nil {
+				fmt.Printf("Sing-box installed; not switched yet: %v\n", err)
+				return nil
 			}
 			fmt.Println("Sing-box installed and restarted onto the new binary.")
 			return nil

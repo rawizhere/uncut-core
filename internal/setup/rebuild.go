@@ -104,9 +104,12 @@ func RebuildAll(ctx context.Context, store *db.Store, opts Options, force Change
 	sb, err := singbox.GenerateConfig(s, snap.Clients, singbox.RenderOptions{
 		InstallDir: opts.InstallDir,
 		HasCert:    snap.HasCert,
-		RuleSetExists: func(tag string) bool {
-			_, statErr := os.Stat(filepath.Join(ruleDir, tag+".srs"))
-			return statErr == nil
+		RuleSetPath: func(tag string) string {
+			p := filepath.Join(ruleDir, tag+".srs")
+			if _, statErr := os.Stat(p); statErr == nil {
+				return p
+			}
+			return ""
 		},
 	})
 	if err != nil {

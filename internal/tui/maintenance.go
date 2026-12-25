@@ -199,8 +199,13 @@ func (m *Menu) switchSingboxVersion(ctx context.Context) {
 
 	fmt.Println("Note: upstream shtorm-7 releases do not include the local muxfix patch and shadow the image binary until reset.")
 	fmt.Printf("Downloading and installing %s...\n", targetVer)
-	if err := m.node.SwitchSingbox(ctx, targetVer); err != nil {
+	installed, err := m.node.SwitchSingbox(ctx, targetVer)
+	if !installed && err != nil {
 		fmt.Printf("Installation error: %v\n\n", err)
+		return
+	}
+	if installed && err != nil {
+		fmt.Printf("Sing-box installed; not switched yet: %v\n\n", err)
 		return
 	}
 	fmt.Printf("Sing-box updated to %s and service restarted.\n\n", targetVer)

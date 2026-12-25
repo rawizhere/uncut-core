@@ -173,4 +173,18 @@ func TestDoctorHostChecks(t *testing.T) {
 	if got := env.runCheckBridge(ctx, config.Settings{Domain: "node.example.com", WebProxySecret: "sec"}); got.Pass {
 		t.Fatalf("expected bridge failure when backend down: %+v", got)
 	}
+
+	// checkPorts skips 443/udp when Hysteria2 is disabled and checks it when enabled.
+	if got := env.checkPorts(config.Settings{Protocols: []string{string(config.ProtoVLESSWS)}}); len(got) != 2 {
+		t.Fatalf("expected 2 TCP port checks without hysteria2, got %+v", got)
+	}
+	if got := env.checkPorts(hy2Settings); len(got) != 3 || !got[2].Pass {
+		t.Fatalf("expected 3 port checks with hysteria2, got %+v", got)
+	}
+
+	// Malformed or empty /healthz must fail.
+	badDaemonEnv := doctorEnv{httpDo: func(*http.Request) (*http.Response, error) { return httpResp(200, []byte(`{}`)), nil }}
+	if got := badDaemonEnv.checkDaemon(ctx); got.Pass {
+		t.Fatalf("expected failure for empty processes map, got %+v", got)
+	}
 }

@@ -38,9 +38,8 @@ func (n *Node) AddClient(ctx context.Context, name string, protos []string) (*Cl
 
 // RotateSub replaces the client's subscription token and rebuilds; the old subscription URL dies.
 func (n *Node) RotateSub(ctx context.Context, name string) (*ClientView, error) {
-	return n.mutateClient(ctx, name, func(c *config.Client) error {
+	return n.mutateClient(ctx, name, "Client subscription rotated", func(c *config.Client) error {
 		c.SubHash = setup.RandomHex(16)
-		slog.Info("Client subscription rotated", "name", c.Name, "uuid", c.UUID)
 		return nil
 	})
 }
@@ -58,7 +57,7 @@ func (n *Node) findClient(name string) (*config.Client, error) {
 	return nil, fmt.Errorf("client not found: %s", name)
 }
 
-func (n *Node) mutateClient(ctx context.Context, name string, mutate func(*config.Client) error) (*ClientView, error) {
+func (n *Node) mutateClient(ctx context.Context, name, logMsg string, mutate func(*config.Client) error) (*ClientView, error) {
 	client, err := n.findClient(name)
 	if err != nil {
 		return nil, err
@@ -73,6 +72,7 @@ func (n *Node) mutateClient(ctx context.Context, name string, mutate func(*confi
 	if err := n.store.AddClient(*client); err != nil {
 		return nil, fmt.Errorf("update client: %w", err)
 	}
+	slog.Info(logMsg, "name", client.Name, "uuid", client.UUID)
 	if err := n.reloader.Reload(ctx); err != nil {
 		return nil, fmt.Errorf("rebuild configs: %w", err)
 	}
@@ -124,29 +124,26 @@ func (n *Node) SetClientProtocols(ctx context.Context, name string, protocols []
 	if len(sanitized) == 0 {
 		return nil, errors.New("at least one protocol is required; --inherit goes back to the server set")
 	}
-	return n.mutateClient(ctx, name, func(c *config.Client) error {
+	return n.mutateClient(ctx, name, "Client protocols updated", func(c *config.Client) error {
 		c.Protocols = sanitized
 		c.ProtocolsExplicit = true
-		slog.Info("Client protocols updated", "name", c.Name, "uuid", c.UUID, "protocols", sanitized)
 		return nil
 	})
 }
 
 // InheritClientProtocols clears the explicit choice so the server protocol set applies again.
 func (n *Node) InheritClientProtocols(ctx context.Context, name string) (*ClientView, error) {
-	return n.mutateClient(ctx, name, func(c *config.Client) error {
+	return n.mutateClient(ctx, name, "Client protocols reset to inherit", func(c *config.Client) error {
 		c.Protocols = nil
 		c.ProtocolsExplicit = false
-		slog.Info("Client protocols reset to inherit", "name", c.Name, "uuid", c.UUID)
 		return nil
 	})
 }
 
 // SetClientDisabled disables or re-enables a client while keeping its UUID, keys, and token.
 func (n *Node) SetClientDisabled(ctx context.Context, name string, disabled bool) (*ClientView, error) {
-	return n.mutateClient(ctx, name, func(c *config.Client) error {
+	return n.mutateClient(ctx, name, "Client state updated", func(c *config.Client) error {
 		c.Disabled = disabled
-		slog.Info("Client state updated", "name", c.Name, "uuid", c.UUID, "disabled", disabled)
 		return nil
 	})
 }
@@ -160,9 +157,8 @@ func (n *Node) SetClientEgress(ctx context.Context, name, egress string) (*Clien
 	if egress != "" && egress != "direct" {
 		return nil, fmt.Errorf("unsupported client egress %q: use direct or inherit", egress)
 	}
-	return n.mutateClient(ctx, name, func(c *config.Client) error {
+	return n.mutateClient(ctx, name, "Client egress updated", func(c *config.Client) error {
 		c.Egress = egress
-		slog.Info("Client egress updated", "name", c.Name, "uuid", c.UUID, "egress", egress)
 		return nil
 	})
 }

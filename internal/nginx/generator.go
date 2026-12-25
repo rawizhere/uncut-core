@@ -52,8 +52,12 @@ func GenerateStreamConfig(s config.Settings) (string, error) {
 	sni := strings.ToLower(strings.TrimSpace(s.RealityServerName))
 	tlsDomain := strings.ToLower(strings.TrimSpace(s.MTProtoTLSDomain))
 
-	if err := config.ValidateSNIPair(s.Domain, sni, tlsDomain); err != nil {
+	if err := config.ValidateSNIPair("", sni, tlsDomain); err != nil {
 		return "", err
+	}
+	// Skip FakeTLS rather than breaking TCP 443 if an older DB stored a domain matching s.Domain.
+	if tlsDomain != "" && tlsDomain == strings.ToLower(strings.TrimSpace(s.Domain)) {
+		tlsDomain = ""
 	}
 
 	active := make(map[string]bool, len(s.Protocols))

@@ -114,7 +114,12 @@ func (e doctorEnv) checkDaemon(ctx context.Context) Check {
 	var health struct {
 		Processes map[string]bool `json:"processes"`
 	}
-	_ = json.NewDecoder(resp.Body).Decode(&health)
+	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
+		return Check{Name: "daemon", Detail: "invalid healthz JSON: " + err.Error(), Fix: "check what is listening on " + DaemonAddr}
+	}
+	if len(health.Processes) == 0 {
+		return Check{Name: "daemon", Detail: "no managed processes reported", Fix: "restart the container"}
+	}
 	var up, down []string
 	for name, ok := range health.Processes {
 		if ok {
@@ -236,9 +241,6 @@ func (e doctorEnv) checkTransports(settings config.Settings) []Check {
 		}
 		checks = append(checks, Check{Name: "transport " + proto, Pass: true, Detail: "accepting on 127.0.0.1:" + strconv.Itoa(port)})
 	}
-	if slices.Contains(protos, string(config.ProtoHysteria2)) && !e.udpListens(config.Hysteria2Port) {
-		checks = append(checks, Check{Name: "transport hysteria2", Pass: false, Detail: "udp " + config.Hysteria2Port + " not listening", Fix: "check sing-box logs"})
-	}
 	awgPort := strconv.Itoa(settings.AmneziaWGPort())
 	if slices.Contains(protos, string(config.ProtoAmneziaWG)) {
 		if e.udpListens(awgPort) {
@@ -316,6 +318,7 @@ func (e doctorEnv) udpListens(port string) bool {
 		return false
 	}
 	hexPort := fmt.Sprintf("%04X", num)
+	// Dual-stack sockets bound on :: appear only in /proc/net/udp6.
 	for _, f := range []string{"/proc/net/udp", "/proc/net/udp6"} {
 		data, err := e.readFile(f)
 		if err != nil {

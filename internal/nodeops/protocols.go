@@ -20,9 +20,10 @@ func (n *Node) SetProtocols(ctx context.Context, protocols []string) ([]string, 
 		return nil, errors.New("at least one protocol is required")
 	}
 
+	// Keep writing "true" so rolling back to an older image preserves the explicit marker.
 	if err := n.store.SetSettings(map[string]string{
 		config.KeyProtocols:         strings.Join(resolved, ","),
-		config.KeyProtocolsExplicit: config.FormatBool(true),
+		config.KeyProtocolsExplicit: "true",
 	}); err != nil {
 		return nil, fmt.Errorf("save protocols: %w", err)
 	}

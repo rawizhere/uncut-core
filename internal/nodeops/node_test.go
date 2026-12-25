@@ -139,4 +139,21 @@ func TestNodeSettingsMutations(t *testing.T) {
 	if err := node.ForceRebuild(ctx); err != nil || rel.forced != 1 {
 		t.Fatalf("ForceRebuild: forced=%d err=%v", rel.forced, err)
 	}
+
+	// ChangeDomain rejects a domain colliding with MTProtoTLSDomain before ACME.
+	node2, store2, _ := newTestNode(t)
+	if err := store2.SetSetting(config.KeyMTProtoTLSDomain, "fake.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := node2.ChangeDomain(ctx, "fake.example.com"); err == nil {
+		t.Fatal("expected ChangeDomain collision error")
+	}
+
+	// protocols_explicit keeps legacy "true" for rollback compatibility.
+	if _, err := node2.SetProtocols(ctx, []string{string(config.ProtoVLESSWS)}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store2.GetSetting(config.KeyProtocolsExplicit); got != "true" {
+		t.Fatalf("protocols_explicit = %q, want \"true\"", got)
+	}
 }

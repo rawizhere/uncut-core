@@ -402,14 +402,16 @@ func (n *Node) SetDNS(ctx context.Context, upd DNSUpdate) error {
 			return err
 		}
 	}
+	updates := map[string]string{}
 	if upd.SetUpstreams {
-		if err := n.store.SetSetting(config.KeyDNSUpstreams, strings.Join(upstreams, ",")); err != nil {
-			return fmt.Errorf("save dns_upstreams: %w", err)
-		}
+		updates[config.KeyDNSUpstreams] = strings.Join(upstreams, ",")
 	}
 	if upd.SetAWGDNS {
-		if err := n.store.SetSetting(config.KeyAWGDNS, strings.Join(awgDNS, ",")); err != nil {
-			return fmt.Errorf("save awg_dns: %w", err)
+		updates[config.KeyAWGDNS] = strings.Join(awgDNS, ",")
+	}
+	if len(updates) > 0 {
+		if err := n.store.SetSettings(updates); err != nil {
+			return fmt.Errorf("save dns settings: %w", err)
 		}
 	}
 	if err := n.reloader.Reload(ctx); err != nil {

@@ -39,12 +39,15 @@ func (n *Node) SetCert(ctx context.Context, certData, keyData []byte) (string, e
 	return settings.Domain, n.reloader.Reload(ctx)
 }
 
-// SwitchSingbox installs a sing-box release and restarts the child onto the new binary.
-func (n *Node) SwitchSingbox(ctx context.Context, version string) error {
+// SwitchSingbox installs a sing-box release and restarts the child; installed is true even if daemon reload fails.
+func (n *Node) SwitchSingbox(ctx context.Context, version string) (bool, error) {
 	if err := updater.InstallSingboxVersion(ctx, version, filepath.Join(n.opts.InstallDir, "bin", "sing-box")); err != nil {
-		return err
+		return false, err
 	}
-	return n.reloader.Reload(ctx, "sing-box")
+	if err := n.reloader.Reload(ctx, "sing-box"); err != nil {
+		return true, err
+	}
+	return true, nil
 }
 
 // ResetSingbox removes the volume sing-box override and restarts onto the image binary.
