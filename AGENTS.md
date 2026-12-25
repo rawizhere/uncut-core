@@ -14,15 +14,14 @@ Operator and navigation guide for `uncut-core`: one Go binary (`raw`) renders ng
 - `cmd/uncut/main.go` — CLI commands and the `breaking()` `--yes` wrapper.
 - `internal/config/` — protocol sets (`DefaultProtocols`), `LoopbackPorts`, and settings.
 - `internal/db/` — SQLite store and numbered schema migrations.
-- `internal/core/` — client lifecycles, AmneziaWG key/IP allocation, subscription generation.
-- `internal/setup/` — bootstrap, settings loading, `RebuildAll`, daemon reload triggers.
+- `internal/setup/` — bootstrap, client/AWG key provisioning, IP sync, settings loading, `RebuildAll`, and subscription publishing.
 - `internal/nodeops/` — daemon loop and process reconciliation in `daemon.go`, diagnostics in `doctor.go`, commands in `clients.go`, `protocols.go`, `maintenance.go` and `nodeops.go`.
 - `internal/nginx/` and `internal/singbox/` — service config renderers (unit tests in `internal/singbox/upstream_test.go`, `telegram_test.go`).
 - `internal/supervisor/` — child process manager (`sing-box`, `nginx`, `mtproto-proxy`, `tproxy-server`, `coredns`).
-- `internal/transport/` and `internal/links/` — random transport paths and Telegram proxy links.
+- `internal/transport/` and `internal/links/` — random transport paths, client links, subscriptions, AmneziaWG `.conf`, Telegram proxy URLs, and ASCII QR codes.
 - `internal/tui/` — interactive `raw menu`, client details, maintenance and egress screens. Use the same nodeops handlers as the CLI.
 - `internal/acme/` — certificate issuance and renewal in the final third of certificate lifetime. `internal/updater/` selects the optional volume binary ahead of the patched image build.
-- `internal/tproxy/` — bridge files, token provisioning and backend checks. `internal/qrcode/` formats subscription URLs. `internal/system/` collects host information.
+- `internal/tproxy/` — bridge files, token provisioning and backend checks. `internal/system/` collects host information.
 - `patches/sing-vmess-muxfix.patch` — applied during the image build. Check Dockerfile pins together with the patch. A volume override survives image updates.
 - `deployments/` — `Dockerfile`, `docker-compose.yml`, `install.sh`, `host.sh`, `start.sh`, `logrotate.conf`, `fail2ban/`, `OPERATIONS.md`.
 - Live node paths: compose dir `/opt/uncut/uncut-core/deployments` (`.env`), volumes `/opt/uncut/data` (`uncut.db`, `logs/`, backups) and `/opt/uncut/install` (`/opt/sing-box` in container: `config.json`, `certs/`, optional `bin/sing-box`), container nginx stream `/etc/nginx/stream-conf.d/uncut-stream.conf`, subscriptions `/var/www/cdn/subs/<sub_hash>` (base64).

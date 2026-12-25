@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/rawizhere/uncut-core/internal/config"
-	"github.com/rawizhere/uncut-core/internal/core"
+	"github.com/rawizhere/uncut-core/internal/links"
 	"github.com/rawizhere/uncut-core/internal/singbox"
 	"github.com/rawizhere/uncut-core/internal/transport"
 )
@@ -21,21 +21,21 @@ func TestUpstreamParsesIssuedLinks(t *testing.T) {
 		typ, secret string
 		check       func(map[string]any) bool
 	}{
-		{core.GenerateHysteria2Link(c, s), "hysteria2", "pw", func(o map[string]any) bool {
+		{links.GenerateHysteria2Link(c, s), "hysteria2", "pw", func(o map[string]any) bool {
 			return o["server_ports"].([]string)[0] == "36000:46000" && o["obfs"].(map[string]any)["password"] == "ob"
 		}},
-		{core.GenerateXHTTPStealthLink(c, s), "vless", "u-1", func(o map[string]any) bool {
-			return o["transport"].(map[string]any)["path"] == s.Transport.XHTTPPath()
+		{links.GenerateXHTTPStealthLink(c, s), "vless", "u-1", func(o map[string]any) bool {
+			return o["transport"].(map[string]any)["path"] == s.Transport.XHTTP
 		}},
-		{core.GenerateVLESSRealityLink(c, s), "vless", "u-1", func(o map[string]any) bool {
+		{links.GenerateVLESSRealityLink(c, s), "vless", "u-1", func(o map[string]any) bool {
 			r := o["tls"].(map[string]any)["reality"].(map[string]any)
 			return o["flow"] == "xtls-rprx-vision" && r["public_key"] == "pbk" && r["short_id"] == "abcd"
 		}},
-		{core.GenerateVLESSWSLink(c, s), "vless", "u-1", func(o map[string]any) bool {
-			return o["transport"].(map[string]any)["path"] == s.Transport.WSPath()
+		{links.GenerateVLESSWSLink(c, s), "vless", "u-1", func(o map[string]any) bool {
+			return o["transport"].(map[string]any)["path"] == s.Transport.WS
 		}},
-		{core.GenerateVLESSGRPCLink(c, s), "vless", "u-1", func(o map[string]any) bool {
-			return o["transport"].(map[string]any)["service_name"] == s.Transport.GRPCService()
+		{links.GenerateVLESSGRPCLink(c, s), "vless", "u-1", func(o map[string]any) bool {
+			return o["transport"].(map[string]any)["service_name"] == s.Transport.GRPC
 		}},
 	} {
 		o, err := singbox.UpstreamOutbound(tc.link)
@@ -58,7 +58,7 @@ func TestGenerateConfigUpstream(t *testing.T) {
 		Transport: transport.Generate(),
 		Upstream:  "hy2://pw@exit.example.com:443",
 	}
-	raw, err := singbox.GenerateConfig(s, nil)
+	raw, err := singbox.GenerateConfig(s, nil, singbox.RenderOptions{})
 	if err != nil {
 		t.Fatalf("GenerateConfig: %v", err)
 	}

@@ -1,4 +1,4 @@
-package core
+package setup
 
 import (
 	"crypto/rand"
@@ -13,7 +13,7 @@ import (
 	"golang.org/x/crypto/curve25519"
 )
 
-// X25519KeyPair returns a clamped curve25519 private key and its public key: WireGuard and Reality keys.
+// X25519KeyPair returns a clamped curve25519 private key and its public key.
 func X25519KeyPair() (priv, pub []byte, err error) {
 	priv = make([]byte, 32)
 	if _, err := rand.Read(priv); err != nil {
@@ -29,8 +29,8 @@ func X25519KeyPair() (priv, pub []byte, err error) {
 	return priv, pub, nil
 }
 
-// randomWGKeyPair is X25519KeyPair in std base64, like wireguard tooling.
-func randomWGKeyPair() (string, string, error) {
+// RandomWGKeyPair returns a WireGuard curve25519 key pair in standard base64.
+func RandomWGKeyPair() (string, string, error) {
 	priv, pub, err := X25519KeyPair()
 	if err != nil {
 		return "", "", err
@@ -38,7 +38,7 @@ func randomWGKeyPair() (string, string, error) {
 	return base64.StdEncoding.EncodeToString(priv), base64.StdEncoding.EncodeToString(pub), nil
 }
 
-// RandomAWGSecret returns 32 random bytes as std base64: preshared keys and header protection keys.
+// RandomAWGSecret returns 32 random bytes in standard base64 for PSKs and header protection keys.
 func RandomAWGSecret() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
@@ -53,7 +53,7 @@ func randIntRange(minVal, maxVal int) int {
 	return minVal + int(n.Int64())
 }
 
-// RandomAWGObfs generates per-node randomized AmneziaWG obfuscation parameters avoiding default WireGuard H1..H4 (1..4).
+// RandomAWGObfs generates per-node randomized AmneziaWG obfuscation parameters avoiding WireGuard H1..H4 defaults.
 func RandomAWGObfs() config.AWGObfs {
 	s1 := randIntRange(15, 64)
 	s2 := randIntRange(15, 64)
@@ -93,25 +93,25 @@ func RandomAWGObfs() config.AWGObfs {
 
 // EnsureAWGServerKeys generates the AmneziaWG server pair, header protection key, and per-node obfuscation parameters once.
 func EnsureAWGServerKeys(store *db.Store) error {
-	priv, _ := store.GetSetting("awg_private_key")
-	pub, _ := store.GetSetting("awg_public_key")
-	header, _ := store.GetSetting("awg_header_protection_key")
-	obfsRaw, _ := store.GetSetting("awg_obfs")
+	priv, _ := store.GetSetting(config.KeyAWGPrivateKey)
+	pub, _ := store.GetSetting(config.KeyAWGPublicKey)
+	header, _ := store.GetSetting(config.KeyAWGHeaderKey)
+	obfsRaw, _ := store.GetSetting(config.KeyAWGObfs)
 
 	updates := map[string]string{}
 	if priv == "" || pub == "" || header == "" {
 		var err error
-		priv, pub, err = randomWGKeyPair()
+		priv, pub, err = RandomWGKeyPair()
 		if err != nil {
 			return err
 		}
-		updates["awg_private_key"] = priv
-		updates["awg_public_key"] = pub
-		updates["awg_header_protection_key"] = RandomAWGSecret()
+		updates[config.KeyAWGPrivateKey] = priv
+		updates[config.KeyAWGPublicKey] = pub
+		updates[config.KeyAWGHeaderKey] = RandomAWGSecret()
 	}
 	if obfsRaw == "" {
 		b, _ := json.Marshal(RandomAWGObfs())
-		updates["awg_obfs"] = string(b)
+		updates[config.KeyAWGObfs] = string(b)
 	}
 	if len(updates) == 0 {
 		return nil
@@ -123,7 +123,7 @@ func EnsureAWGServerKeys(store *db.Store) error {
 	return nil
 }
 
-// BackfillClientAWG gives every client without AmneziaWG material a key pair, a PSK and the next free 10.8.0.x/32 address.
+// BackfillClientAWG assigns a key pair, PSK, and next free 10.8.0.x/32 address to clients missing AWG material.
 func BackfillClientAWG(store *db.Store) error {
 	clients, err := store.GetClients()
 	if err != nil {
@@ -138,9 +138,8 @@ func BackfillClientAWG(store *db.Store) error {
 		if c.AWG == nil {
 			c.AWG = &config.ClientAWG{}
 		}
-		// A peer with only a public key was seeded from outside: its private key lives with the client, keep it.
 		if c.AWG.PubKey == "" {
-			priv, pub, err := randomWGKeyPair()
+			priv, pub, err := RandomWGKeyPair()
 			if err != nil {
 				return err
 			}
@@ -165,7 +164,6 @@ func BackfillClientAWG(store *db.Store) error {
 	return nil
 }
 
-// nextAWGAddress picks the smallest free host address under the server's .1, up to .254.
 func nextAWGAddress(used map[string]bool) (string, error) {
 	for n := 2; n < 255; n++ {
 		ip := fmt.Sprintf("10.8.0.%d/32", n)

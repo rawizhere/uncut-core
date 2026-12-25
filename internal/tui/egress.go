@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/huh"
-	"github.com/rawizhere/uncut-core/internal/nodeops"
 )
 
 // manageEgress sets how client traffic leaves: direct, through other nodes (cascade entry) or through Cloudflare WARP.
@@ -54,20 +53,20 @@ func (m *Menu) manageEgress(ctx context.Context) {
 			Value(&links))).Run(); err != nil {
 			return
 		}
-		err = nodeops.SetUpstream(ctx, m.store, m.opts, strings.Fields(links))
+		err = m.node.SetUpstream(ctx, strings.Fields(links))
 	case "upstream_clear":
-		err = nodeops.SetUpstream(ctx, m.store, m.opts, nil)
+		err = m.node.SetUpstream(ctx, nil)
 	case "warp":
 		if s.Upstream != "" {
 			fmt.Println("\nNote: WARP egress is ignored while an upstream is set.")
 		}
-		err = nodeops.SetEgress(ctx, m.store, false)
+		err = m.node.SetEgress(ctx, false)
 	case "warp_clear":
-		err = nodeops.SetEgress(ctx, m.store, true)
+		err = m.node.SetEgress(ctx, true)
 	case "tg_on":
-		err = nodeops.SetTelegramRoute(ctx, m.store, m.opts, true)
+		err = m.node.SetTelegramRoute(ctx, true)
 	case "tg_off":
-		err = nodeops.SetTelegramRoute(ctx, m.store, m.opts, false)
+		err = m.node.SetTelegramRoute(ctx, false)
 	case "wp_secrets":
 		raw := strings.Join(s.WebProxyExtraSecrets, "\n")
 		if err := huh.NewForm(huh.NewGroup(huh.NewText().
@@ -75,9 +74,9 @@ func (m *Menu) manageEgress(ctx context.Context) {
 			Value(&raw))).Run(); err != nil {
 			return
 		}
-		_, err = nodeops.SetWebProxyExtraSecrets(ctx, m.store, m.opts, strings.Fields(raw))
+		_, err = m.node.SetWebProxyExtraSecrets(ctx, strings.Fields(raw))
 	case "wp_secrets_clear":
-		_, err = nodeops.SetWebProxyExtraSecrets(ctx, m.store, m.opts, nil)
+		_, err = m.node.SetWebProxyExtraSecrets(ctx, nil)
 	}
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)

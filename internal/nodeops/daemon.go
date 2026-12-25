@@ -8,11 +8,13 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/rawizhere/uncut-core/internal/acme"
@@ -84,16 +86,17 @@ func singboxSpec(settings *config.Settings, opts setup.Options, logsDir string) 
 		LogPath: filepath.Join(logsDir, "sing-box.log"),
 	}
 	// Probe a purely local loopback TCP listener so liveness checks never trigger outbound Reality fallback handshakes.
+	protos := config.ResolveProtocols(settings.Protocols)
 	switch {
 	case settings.Upstream != "" || settings.Egress != "":
 		spec.ProbeAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.EgressProbe))
-	case slices.Contains(settings.Protocols, string(config.ProtoXHTTPStealth)):
+	case slices.Contains(protos, string(config.ProtoXHTTPStealth)):
 		spec.ProbeAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.XHTTP))
-	case slices.Contains(settings.Protocols, string(config.ProtoVLESSWS)):
+	case slices.Contains(protos, string(config.ProtoVLESSWS)):
 		spec.ProbeAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.WS))
-	case slices.Contains(settings.Protocols, string(config.ProtoVLESSHTTPUpgrade)):
+	case slices.Contains(protos, string(config.ProtoVLESSHTTPUpgrade)):
 		spec.ProbeAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.Upgrade))
-	case slices.Contains(settings.Protocols, string(config.ProtoVLESSGRPC)):
+	case slices.Contains(protos, string(config.ProtoVLESSGRPC)):
 		spec.ProbeAddr = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.GRPC))
 	}
 	return spec
@@ -212,8 +215,37 @@ func Daemon(ctx context.Context, store *db.Store, appCfg *config.AppConfig, opts
 	return nil
 }
 
+type processManager interface {
+	AddProcess(spec supervisor.ProcessSpec)
+	EnsureProcess(spec supervisor.ProcessSpec) bool
+	RemoveProcess(name string)
+	Respec(spec supervisor.ProcessSpec) bool
+	RestartProcess(name string) error
+	SignalProcess(name string, sig os.Signal) error
+	GetStatus() map[string]bool
+}
+
+func reloadNginxProc() error {
+	slog.Info("Reloading nginx configuration")
+	return exec.Command("nginx", "-s", "reload").Run()
+}
+
 // serveControl is the loopback listener: /healthz for probes, POST /reload for the commands that changed the store.
-func serveControl(ctx context.Context, sup *supervisor.Supervisor, rebuild func(context.Context, []string, bool) error) {
+func serveControl(ctx context.Context, sup processManager, rebuild func(context.Context, []string, bool) error) {
+	server := &http.Server{
+		Addr:         DaemonAddr,
+		Handler:      controlHandler(sup, rebuild),
+		ReadTimeout:  5 * time.Second,
+		WriteTimeout: 90 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		_ = server.Shutdown(context.Background())
+	}()
+	_ = server.ListenAndServe()
+}
+
+func controlHandler(sup processManager, rebuild func(context.Context, []string, bool) error) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		status := sup.GetStatus()
@@ -247,41 +279,32 @@ func serveControl(ctx context.Context, sup *supervisor.Supervisor, rebuild func(
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	server := &http.Server{
-		Addr:        setup.DaemonAddr,
-		Handler:     mux,
-		ReadTimeout: 5 * time.Second,
-		// A reload runs the config checks and may wait out a child restart.
-		WriteTimeout: 90 * time.Second,
-	}
-	go func() {
-		<-ctx.Done()
-		_ = server.Shutdown(context.Background())
-	}()
-	_ = server.ListenAndServe()
+	return mux
 }
 
-func register(sup *supervisor.Supervisor, settings config.Settings, opts setup.Options, logsDir string) {
+func register(sup processManager, settings config.Settings, opts setup.Options, logsDir string) {
 	sup.AddProcess(singboxSpec(&settings, opts, logsDir))
 	sup.AddProcess(supervisor.ProcessSpec{
 		Name:    "nginx",
 		Command: "nginx",
 		Args:    []string{"-g", "daemon off;"},
 	})
-	// The FakeTLS branch is sing-box's mtproxy inbound, applied by the sing-box reload; these two only serve the Telegram web proxy bridge.
 	if settings.LocalMTProtoEnabled() {
 		sup.AddProcess(mtprotoSpec(&settings, logsDir))
 	}
 	if settings.WebProxyEnabled() {
 		sup.AddProcess(tproxySpec(opts, logsDir))
 	}
-	// CoreDNS serves the private DoH endpoint on loopback; exit nodes can disable it via raw set-doh --off to save RAM.
 	if settings.DoHEnabled() {
 		sup.AddProcess(corednsSpec(opts, logsDir))
 	}
 }
 
-func reconcile(ctx context.Context, sup *supervisor.Supervisor, s config.Settings, opts setup.Options, logsDir string, changes setup.Changes, restart []string) error {
+func reconcile(ctx context.Context, sup processManager, s config.Settings, opts setup.Options, logsDir string, changes setup.Changes, restart []string) error {
+	return reconcileWith(ctx, sup, s, opts, logsDir, changes, restart, reloadNginxProc, ready)
+}
+
+func reconcileWith(ctx context.Context, sup processManager, s config.Settings, opts setup.Options, logsDir string, changes setup.Changes, restart []string, reloadNginx func() error, waitReady func(context.Context, processManager, string) error) error {
 	wasRunning := sup.GetStatus()
 	if sup.Respec(singboxSpec(&s, opts, logsDir)) && !slices.Contains(restart, "sing-box") {
 		restart = append(restart, "sing-box")
@@ -315,7 +338,7 @@ func reconcile(ctx context.Context, sup *supervisor.Supervisor, s config.Setting
 		restart = append(restart, "coredns")
 	}
 	if changes.SingBox && !slices.Contains(restart, "sing-box") {
-		if err := sup.ReloadSingBox(); err != nil {
+		if err := sup.SignalProcess("sing-box", syscall.SIGHUP); err != nil {
 			slog.Warn("sing-box reload failed, restarting", "error", err)
 			restart = append(restart, "sing-box")
 		}
@@ -326,14 +349,14 @@ func reconcile(ctx context.Context, sup *supervisor.Supervisor, s config.Setting
 		}
 	}
 	if changes.Nginx {
-		if err := sup.ReloadNginx(); err != nil {
+		if err := reloadNginx(); err != nil {
 			return fmt.Errorf("reload nginx: %w", err)
 		}
 	}
-	return ready(ctx, sup, singboxSpec(&s, opts, logsDir).ProbeAddr)
+	return waitReady(ctx, sup, singboxSpec(&s, opts, logsDir).ProbeAddr)
 }
 
-func ready(ctx context.Context, sup *supervisor.Supervisor, addr string) error {
+func ready(ctx context.Context, sup processManager, addr string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)

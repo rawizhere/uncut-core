@@ -43,7 +43,7 @@ func (m *Menu) showMaintenanceMenu(ctx context.Context) {
 
 		switch mAction {
 		case "restart":
-			if err := nodeops.ForceRebuild(ctx); err != nil {
+			if err := m.node.ForceRebuild(ctx); err != nil {
 				fmt.Printf("Error: %v\n", err)
 				break
 			}
@@ -110,7 +110,7 @@ func (m *Menu) setDNS(ctx context.Context) {
 	if !upd.SetUpstreams && !upd.SetAWGDNS {
 		return
 	}
-	if err := nodeops.SetDNS(ctx, m.store, upd); err != nil {
+	if err := m.node.SetDNS(ctx, upd); err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
 	}
@@ -125,7 +125,7 @@ func (m *Menu) renewCertificate(ctx context.Context) {
 	}
 
 	fmt.Printf("\nRequesting TLS certificate for %s...\n", settings.Domain)
-	if err := nodeops.RenewCert(ctx, m.store, m.opts); err != nil {
+	if err := m.node.RenewCert(ctx); err != nil {
 		fmt.Printf("Certificate issuance error: %v\n\n", err)
 		return
 	}
@@ -135,7 +135,7 @@ func (m *Menu) renewCertificate(ctx context.Context) {
 func (m *Menu) switchSingboxVersion(ctx context.Context) {
 	fmt.Println("\nFetching available releases from GitHub...")
 	var opts []huh.Option[string]
-	if updater.SingBoxBin(m.opts.InstallDir) != "sing-box" {
+	if updater.SingBoxBin(m.node.Options().InstallDir) != "sing-box" {
 		imageVer := updater.ImageVersion()
 		label := "Use image version (patched)"
 		if imageVer != "" {
@@ -150,7 +150,7 @@ func (m *Menu) switchSingboxVersion(ctx context.Context) {
 		opts = append(opts, huh.NewOption("Enter a version manually", "?manual"))
 	}
 
-	current := updater.CurrentVersion(m.opts.InstallDir)
+	current := updater.CurrentVersion(m.node.Options().InstallDir)
 	for _, v := range versions {
 		if v != "" && v == current {
 			opts = append(opts, huh.NewOption(v+" (current)", v))
@@ -159,28 +159,32 @@ func (m *Menu) switchSingboxVersion(ctx context.Context) {
 		}
 	}
 
-	var targetVer string
-	groups := huh.NewGroup(
-		huh.NewSelect[string]().
-			Title(fmt.Sprintf("Select Sing-box Extended Version (current: %s):", current)).
-			Options(opts...).
-			Value(&targetVer),
-	)
-	forms := []*huh.Group{groups}
-	if err == nil || len(versions) > 0 {
-		forms = append(forms, huh.NewGroup(
+	var targetVer, manualVer string
+	form := huh.NewForm(
+		huh.NewGroup(
+			huh.NewSelect[string]().
+				Title(fmt.Sprintf("Select Sing-box Extended Version (current: %s):", current)).
+				Options(opts...).
+				Value(&targetVer),
+		),
+		huh.NewGroup(
 			huh.NewInput().
 				Title("Sing-box Extended version (e.g. 1.13.18-extended-2.6.5):").
-				Value(&targetVer),
-		).WithHideFunc(func() bool { return targetVer == "?reset" }))
-	}
-	form := huh.NewForm(forms...)
-	if err := form.Run(); err != nil || targetVer == "" || targetVer == "?manual" {
+				Value(&manualVer),
+		).WithHideFunc(func() bool { return targetVer != "?manual" }),
+	)
+	if err := form.Run(); err != nil || targetVer == "" {
 		return
+	}
+	if targetVer == "?manual" {
+		targetVer = strings.TrimSpace(manualVer)
+		if targetVer == "" {
+			return
+		}
 	}
 
 	if targetVer == "?reset" {
-		removed, err := nodeops.ResetSingbox(ctx, m.opts)
+		removed, err := m.node.ResetSingbox(ctx)
 		if err != nil {
 			fmt.Printf("Reset error: %v\n\n", err)
 			return
@@ -195,15 +199,20 @@ func (m *Menu) switchSingboxVersion(ctx context.Context) {
 
 	fmt.Println("Note: upstream shtorm-7 releases do not include the local muxfix patch and shadow the image binary until reset.")
 	fmt.Printf("Downloading and installing %s...\n", targetVer)
-	if err := nodeops.SwitchSingbox(ctx, m.opts, targetVer); err != nil {
+	installed, err := m.node.SwitchSingbox(ctx, targetVer)
+	if !installed && err != nil {
 		fmt.Printf("Installation error: %v\n\n", err)
+		return
+	}
+	if installed && err != nil {
+		fmt.Printf("Sing-box installed; not switched yet: %v\n\n", err)
 		return
 	}
 	fmt.Printf("Sing-box updated to %s and service restarted.\n\n", targetVer)
 }
 
 func (m *Menu) exportBackup() {
-	backupFile, err := nodeops.ExportBackup(m.store, m.opts)
+	backupFile, err := m.node.ExportBackup()
 	if err != nil {
 		fmt.Printf("Backup failed: %v\n\n", err)
 		return
@@ -213,13 +222,13 @@ func (m *Menu) exportBackup() {
 }
 
 func (m *Menu) importBackup(ctx context.Context) {
-	backupFiles, err := nodeops.Backups(m.opts)
+	backupFiles, err := m.node.Backups()
 	if err != nil {
 		fmt.Printf("Read data directory error: %v\n\n", err)
 		return
 	}
 	if len(backupFiles) == 0 {
-		fmt.Printf("\nNo backup files found in %s.\n", m.opts.DataDir)
+		fmt.Printf("\nNo backup files found in %s.\n", m.node.Options().DataDir)
 		return
 	}
 
@@ -254,7 +263,7 @@ func (m *Menu) importBackup(ctx context.Context) {
 		return
 	}
 
-	if err := nodeops.ImportBackup(ctx, m.store, m.opts, selectedFile); err != nil {
+	if err := m.node.ImportBackup(ctx, selectedFile); err != nil {
 		fmt.Printf("Failed to restore database: %v\n\n", err)
 		return
 	}

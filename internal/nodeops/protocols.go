@@ -8,12 +8,10 @@ import (
 	"strings"
 
 	"github.com/rawizhere/uncut-core/internal/config"
-	"github.com/rawizhere/uncut-core/internal/db"
-	"github.com/rawizhere/uncut-core/internal/setup"
 )
 
-// SetProtocols replaces the server set; the explicit marker keeps the next daemon start from merging defaults back (which resurrected disabled ones).
-func SetProtocols(ctx context.Context, store *db.Store, opts setup.Options, protocols []string) ([]string, error) {
+// SetProtocols replaces the server protocol set and marks it explicit so daemon restarts do not merge defaults back.
+func (n *Node) SetProtocols(ctx context.Context, protocols []string) ([]string, error) {
 	resolved, err := config.CleanProtocols(protocols)
 	if err != nil {
 		return nil, err
@@ -22,19 +20,23 @@ func SetProtocols(ctx context.Context, store *db.Store, opts setup.Options, prot
 		return nil, errors.New("at least one protocol is required")
 	}
 
-	if err := store.SetSettings(map[string]string{"protocols": strings.Join(resolved, ","), "protocols_explicit": "true"}); err != nil {
+	// Keep writing "true" so rolling back to an older image preserves the explicit marker.
+	if err := n.store.SetSettings(map[string]string{
+		config.KeyProtocols:         strings.Join(resolved, ","),
+		config.KeyProtocolsExplicit: "true",
+	}); err != nil {
 		return nil, fmt.Errorf("save protocols: %w", err)
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return nil, fmt.Errorf("rebuild configs: %w", err)
 	}
 	return resolved, nil
 }
 
-// SetHysteria2Bandwidth stores the brutal-CC caps; zero values clear them back to BBR.
-func SetHysteria2Bandwidth(ctx context.Context, store *db.Store, opts setup.Options, up, down int) error {
+// SetHysteria2Bandwidth stores brutal-CC caps in Mbps; zero values clear them back to BBR.
+func (n *Node) SetHysteria2Bandwidth(ctx context.Context, up, down int) error {
 	kv := map[string]string{}
-	for key, val := range map[string]int{"hysteria2_up_mbps": up, "hysteria2_down_mbps": down} {
+	for key, val := range map[string]int{config.KeyHysteria2UpMbps: up, config.KeyHysteria2DownMbps: down} {
 		if val < 0 {
 			return fmt.Errorf("bandwidth must be >= 0")
 		}
@@ -43,35 +45,32 @@ func SetHysteria2Bandwidth(ctx context.Context, store *db.Store, opts setup.Opti
 			kv[key] = strconv.Itoa(val)
 		}
 	}
-	if err := store.SetSettings(kv); err != nil {
+	if err := n.store.SetSettings(kv); err != nil {
 		return fmt.Errorf("save bandwidth: %w", err)
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return fmt.Errorf("rebuild configs: %w", err)
 	}
 	return nil
 }
 
-// SetHysteria2Obfs switches UDP 443 between the salamander layer and the h3 masquerade posture; an empty password clears obfs. Either side of the switch makes issued hy2 links stale until clients refresh their subscriptions.
-func SetHysteria2Obfs(ctx context.Context, store *db.Store, opts setup.Options, password string) error {
-	if strings.ContainsFunc(password, func(r rune) bool { return r < 0x21 || r > 0x7e }) {
-		return fmt.Errorf("obfs password must be printable ASCII without spaces")
+// SetHysteria2Obfs switches UDP 443 between salamander obfs and h3 masquerade; empty clears obfs.
+func (n *Node) SetHysteria2Obfs(ctx context.Context, password string) error {
+	if err := config.ValidateObfsPassword(password); err != nil {
+		return err
 	}
-	if len(password) > 128 {
-		return fmt.Errorf("obfs password is too long, 128 characters at most")
-	}
-	if err := store.SetSetting("hysteria2_obfs", password); err != nil {
+	if err := n.store.SetSetting(config.KeyHysteria2Obfs, password); err != nil {
 		return fmt.Errorf("save hysteria2 obfs: %w", err)
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return fmt.Errorf("rebuild configs: %w", err)
 	}
 	return nil
 }
 
-// SetAmneziaWGPort stores the UDP listen port; 0 clears back to the default. The port is not a transport path, so subscriptions re-render but the rev holds.
-func SetAmneziaWGPort(ctx context.Context, store *db.Store, opts setup.Options, port int) error {
-	settings, err := setup.Load(store, opts)
+// SetAmneziaWGPort stores the UDP listen port; 0 clears back to the default.
+func (n *Node) SetAmneziaWGPort(ctx context.Context, port int) error {
+	settings, err := n.LoadSettings()
 	if err != nil {
 		return err
 	}
@@ -82,18 +81,17 @@ func SetAmneziaWGPort(ctx context.Context, store *db.Store, opts setup.Options, 
 		}
 		value = strconv.Itoa(port)
 	}
-	if err := store.SetSetting("awg_port", value); err != nil {
+	if err := n.store.SetSetting(config.KeyAWGPort, value); err != nil {
 		return fmt.Errorf("save awg port: %w", err)
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return fmt.Errorf("rebuild configs: %w", err)
 	}
 	return nil
 }
 
-// SetTLSPort stores the external TCP port used in client links, subscriptions, DoH, and Telegram proxy URLs;
-// 0 or 443 resets to the default 443. Non-443 ports rely on a host iptables REDIRECT onto 443.
-func SetTLSPort(ctx context.Context, store *db.Store, opts setup.Options, port int) (int, error) {
+// SetTLSPort stores the external TCP port used in links, subscriptions, DoH, and Telegram URLs; 0 or 443 resets to 443.
+func (n *Node) SetTLSPort(ctx context.Context, port int) (int, error) {
 	value := ""
 	applied := config.DefaultTLSPort
 	if port != 0 && port != config.DefaultTLSPort {
@@ -103,10 +101,10 @@ func SetTLSPort(ctx context.Context, store *db.Store, opts setup.Options, port i
 		value = strconv.Itoa(port)
 		applied = port
 	}
-	if err := store.SetSetting("tls_port", value); err != nil {
+	if err := n.store.SetSetting(config.KeyTLSPort, value); err != nil {
 		return 0, fmt.Errorf("save tls port: %w", err)
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return 0, fmt.Errorf("rebuild configs: %w", err)
 	}
 	return applied, nil

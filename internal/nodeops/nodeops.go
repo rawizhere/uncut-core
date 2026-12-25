@@ -1,4 +1,4 @@
-// Package nodeops holds the node commands' business logic as plain functions over (store, options); cmd/uncut keeps only flag parsing and output.
+// Package nodeops implements node and client operations over a local store and a reloader seam.
 package nodeops
 
 import (
@@ -6,16 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
-	"net/netip"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	"github.com/rawizhere/uncut-core/internal/acme"
 	"github.com/rawizhere/uncut-core/internal/config"
-	"github.com/rawizhere/uncut-core/internal/core"
 	"github.com/rawizhere/uncut-core/internal/db"
 	"github.com/rawizhere/uncut-core/internal/links"
 	"github.com/rawizhere/uncut-core/internal/setup"
@@ -24,13 +24,91 @@ import (
 	"github.com/rawizhere/uncut-core/internal/updater"
 )
 
-// ClientView is the machine-readable client record `raw add --json` and `raw list --json` print.
+// DaemonAddr is the daemon's loopback control and probe listener.
+const DaemonAddr = "127.0.0.1:8088"
+
+// Reloader notifies the daemon to rebuild configs and optionally restart named child processes.
+type Reloader interface {
+	Reload(ctx context.Context, restart ...string) error
+	ForceReload(ctx context.Context) error
+}
+
+type httpReloader struct{}
+
+func (httpReloader) Reload(ctx context.Context, restart ...string) error {
+	return requestReload(ctx, false, restart)
+}
+
+func (httpReloader) ForceReload(ctx context.Context) error {
+	return requestReload(ctx, true, nil)
+}
+
+func requestReload(ctx context.Context, force bool, restart []string) error {
+	q := url.Values{}
+	if force {
+		q.Set("force", "1")
+	}
+	if len(restart) > 0 {
+		q.Set("restart", strings.Join(restart, ","))
+	}
+	u := "http://" + DaemonAddr + "/reload"
+	if enc := q.Encode(); enc != "" {
+		u += "?" + enc
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := (&http.Client{Timeout: 90 * time.Second}).Do(req)
+	if err != nil {
+		return fmt.Errorf("daemon not reachable, the change is saved and applies on its next start: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusNoContent {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("daemon reload: %s", strings.TrimSpace(string(body)))
+	}
+	return nil
+}
+
+// Node executes node and client operations against one SQLite store and reloader seam.
+type Node struct {
+	store    *db.Store
+	opts     setup.Options
+	reloader Reloader
+}
+
+// New creates a Node using the HTTP daemon reloader unless a custom Reloader is supplied.
+func New(store *db.Store, opts setup.Options, reloader ...Reloader) *Node {
+	var r Reloader = httpReloader{}
+	if len(reloader) > 0 && reloader[0] != nil {
+		r = reloader[0]
+	}
+	return &Node{store: store, opts: opts, reloader: r}
+}
+
+func (n *Node) Options() setup.Options {
+	return n.opts
+}
+
+func (n *Node) LoadSettings() (config.Settings, error) {
+	return setup.Load(n.store, n.opts)
+}
+
+func (n *Node) Clients() ([]config.Client, error) {
+	return n.store.GetClients()
+}
+
+func (n *Node) ClientByUUID(uuid string) (*config.Client, error) {
+	return n.store.GetClientByUUID(uuid)
+}
+
+// ClientView is the machine-readable client record printed by `raw add --json` and `raw list --json`.
 type ClientView struct {
-	Name         string `json:"name"`
-	UUID         string `json:"uuid"`
-	SubHash      string `json:"sub_hash"`
-	Subscription string `json:"subscription"`
-	// Protocols mirrors the stored allowlist; explicit false means inherit.
+	Name              string   `json:"name"`
+	UUID              string   `json:"uuid"`
+	SubHash           string   `json:"sub_hash"`
+	Subscription      string   `json:"subscription"`
 	Protocols         []string `json:"protocols,omitempty"`
 	ProtocolsExplicit bool     `json:"protocols_explicit,omitempty"`
 	Disabled          bool     `json:"disabled,omitempty"`
@@ -60,67 +138,49 @@ type ClientList struct {
 
 // Info is the payload of `raw info --json`.
 type Info struct {
-	Version string `json:"version"`
-	Tag     string `json:"tag"`
-	Domain  string `json:"domain"`
-	TLSPort int    `json:"tls_port"`
-	// TransportRev fingerprints the paths; change it and every link re-issues.
-	TransportRev string   `json:"transport_rev"`
-	Protocols    []string `json:"protocols"`
-	Clients      int      `json:"clients"`
-	CertExpires  string   `json:"cert_expires"`
-	// Egress reports how client traffic leaves: direct, warp, or upstream.
-	Egress string `json:"egress"`
-	// Upstream lists cascade exits as scheme://host:port without passwords.
-	Upstream string `json:"upstream"`
-	// WebProxyEnabled reports whether tproxy-server is active.
-	WebProxyEnabled bool `json:"webproxy_enabled"`
-	// WebProxyCascaded reports whether tproxy-server forwards MTProto streams through sing-box upstream.
-	WebProxyCascaded bool `json:"webproxy_cascaded,omitempty"`
-	// WebProxyExtraSecrets lists extra MTProto secrets accepted by local mtproto-proxy from cascade entry nodes.
+	Version              string   `json:"version"`
+	Tag                  string   `json:"tag"`
+	Domain               string   `json:"domain"`
+	TLSPort              int      `json:"tls_port"`
+	TransportRev         string   `json:"transport_rev"`
+	Protocols            []string `json:"protocols"`
+	Clients              int      `json:"clients"`
+	CertExpires          string   `json:"cert_expires"`
+	Egress               string   `json:"egress"`
+	Upstream             string   `json:"upstream"`
+	WebProxyEnabled      bool     `json:"webproxy_enabled"`
+	WebProxyCascaded     bool     `json:"webproxy_cascaded,omitempty"`
 	WebProxyExtraSecrets []string `json:"webproxy_extra_secrets,omitempty"`
-	// TelegramRoute reports whether cascade-aware Telegram routing (upstream on entry, direct bypass of WARP on exit) is enabled.
-	TelegramRoute bool `json:"telegram_route,omitempty"`
-	// BridgeURL is the masked Telegram web-proxy page; empty when disabled or without a secret.
-	BridgeURL string `json:"bridge_url"`
-	// WebProxyURL is the tg://webproxy link carrying the marked secret.
-	WebProxyURL string `json:"webproxy_url"`
-	// MTProtoTLSDomain is the FakeTLS impersonation target; empty = branch off.
-	MTProtoTLSDomain string `json:"mtproto_tls_domain"`
-	// MTProtoURL is the t.me FakeTLS proxy link; empty while the branch is off.
-	MTProtoURL string `json:"mtproto_url"`
-	// SingBoxVersion is the sing-box artifact the daemon actually runs: a Maintenance-installed volume copy wins over the image pin.
-	SingBoxVersion string `json:"singbox_version"`
-	// SingBoxImageVersion is the sing-box shipped with the container image; set when a volume copy shadows it.
-	SingBoxImageVersion string `json:"singbox_image_version,omitempty"`
-	// DoHEnabled reports whether CoreDNS and the private DoH endpoint are active.
-	DoHEnabled bool `json:"doh_enabled"`
-	// DohURL is the private DoH endpoint behind nginx; empty when DoH is disabled.
-	DohURL string `json:"doh_url"`
+	TelegramRoute        bool     `json:"telegram_route,omitempty"`
+	BridgeURL            string   `json:"bridge_url"`
+	WebProxyURL          string   `json:"webproxy_url"`
+	MTProtoTLSDomain     string   `json:"mtproto_tls_domain"`
+	MTProtoURL           string   `json:"mtproto_url"`
+	SingBoxVersion       string   `json:"singbox_version"`
+	SingBoxImageVersion  string   `json:"singbox_image_version,omitempty"`
+	DoHEnabled           bool     `json:"doh_enabled"`
+	DohURL               string   `json:"doh_url"`
 }
 
-// SetMTProtoTLSDomain enables FakeTLS with a third-party domain to impersonate (unique SNI, must answer 443); empty disables the branch.
-func SetMTProtoTLSDomain(ctx context.Context, store *db.Store, opts setup.Options, domain string) (string, error) {
+// SetMTProtoTLSDomain enables FakeTLS with a third-party domain answering 443; empty disables the branch.
+func (n *Node) SetMTProtoTLSDomain(ctx context.Context, domain string) (string, error) {
 	domain = strings.ToLower(strings.TrimSpace(domain))
 	if domain == "" {
-		if err := store.SetSetting("mtproto_tls_domain", ""); err != nil {
+		if err := n.store.SetSetting(config.KeyMTProtoTLSDomain, ""); err != nil {
 			return "", err
 		}
-		if err := setup.Reload(ctx); err != nil {
+		if err := n.reloader.Reload(ctx); err != nil {
 			return "", fmt.Errorf("rebuild configs: %w", err)
 		}
 		return "", nil
 	}
 
-	settings, err := setup.Load(store, opts)
+	settings, err := n.LoadSettings()
 	if err != nil {
 		return "", err
 	}
-	if domain == strings.ToLower(strings.TrimSpace(settings.Domain)) {
-		return "", fmt.Errorf("tls domain must not equal the node domain %q", settings.Domain)
-	}
-	if domain == strings.ToLower(strings.TrimSpace(settings.RealityServerName)) {
-		return "", fmt.Errorf("tls domain must not equal the reality SNI %q: one SNI can hold only one map key", settings.RealityServerName)
+	if err := config.ValidateSNIPair(settings.Domain, settings.RealityServerName, domain); err != nil {
+		return "", err
 	}
 	ips, lookupErr := net.LookupIP(domain)
 	if lookupErr != nil || len(ips) == 0 {
@@ -132,27 +192,27 @@ func SetMTProtoTLSDomain(ctx context.Context, store *db.Store, opts setup.Option
 	}
 	_ = conn.Close()
 
-	if err := store.SetSetting("mtproto_tls_domain", domain); err != nil {
+	if err := n.store.SetSetting(config.KeyMTProtoTLSDomain, domain); err != nil {
 		return "", err
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return "", fmt.Errorf("rebuild configs: %w", err)
 	}
 	return domain, nil
 }
 
-// SetRealitySNI is transport data: it changes the rev, every subscription re-issues, and the host must differ from the FakeTLS domain.
-func SetRealitySNI(ctx context.Context, store *db.Store, opts setup.Options, host string) (string, error) {
+// SetRealitySNI updates the Reality SNI in transport data and rebuilds subscriptions.
+func (n *Node) SetRealitySNI(ctx context.Context, host string) (string, error) {
 	host = strings.ToLower(strings.TrimSpace(host))
 	if host == "" {
 		return "", errors.New("reality SNI is required: the reality handshake needs a face")
 	}
-	settings, err := setup.Load(store, opts)
+	settings, err := n.LoadSettings()
 	if err != nil {
 		return "", err
 	}
-	if host == strings.ToLower(strings.TrimSpace(settings.MTProtoTLSDomain)) {
-		return "", fmt.Errorf("reality SNI must not equal the mtproto tls domain %q: one SNI can hold only one map key", settings.MTProtoTLSDomain)
+	if err := config.ValidateSNIPair("", host, settings.MTProtoTLSDomain); err != nil {
+		return "", err
 	}
 	t := *settings.Transport
 	t.RealityServerName = host
@@ -160,92 +220,94 @@ func SetRealitySNI(ctx context.Context, store *db.Store, opts setup.Options, hos
 		return "", err
 	}
 	settings.Transport.RealityServerName = host
-	if err := setup.SaveTransport(store, settings.Transport); err != nil {
+	if err := setup.SaveTransport(n.store, settings.Transport); err != nil {
 		return "", err
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return "", fmt.Errorf("rebuild configs: %w", err)
 	}
 	return settings.Transport.Rev(), nil
 }
 
 // SyncIP stores the node's public IPv4 (or a forced one) and rebuilds.
-func SyncIP(ctx context.Context, store *db.Store, opts setup.Options, forceIP string) (string, error) {
+func (n *Node) SyncIP(ctx context.Context, forceIP string) (string, error) {
 	var newIP string
 	if forceIP != "" {
-		if err := store.SetSetting("server_ip", forceIP); err != nil {
+		if err := n.store.SetSetting(config.KeyServerIP, forceIP); err != nil {
 			return "", err
 		}
 		newIP = forceIP
 	} else {
-		ip, _, err := core.SyncServerIP(ctx, store, nil, true)
+		ip, _, err := setup.SyncServerIP(ctx, n.store, nil, true)
 		if err != nil {
 			return "", err
 		}
 		newIP = ip
 	}
 
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return "", fmt.Errorf("rebuild configs: %w", err)
 	}
 	return newIP, nil
 }
 
-// RenewCert forces issuance and has the daemon reload nginx and sing-box (Hysteria2).
-func RenewCert(ctx context.Context, store *db.Store, opts setup.Options) error {
-	settings, err := setup.Load(store, opts)
+// RenewCert forces certificate issuance and asks the daemon to reload nginx and sing-box.
+func (n *Node) RenewCert(ctx context.Context) error {
+	settings, err := n.LoadSettings()
 	if err != nil {
 		return err
 	}
 
-	mgr := acme.New(settings.Domain, settings.Email, opts.CertsDir(), opts.WebRoot)
+	mgr := acme.New(settings.Domain, settings.Email, n.opts.CertsDir(), n.opts.WebRoot)
 	if err := mgr.ForceRenew(); err != nil {
 		return fmt.Errorf("certificate issuance failed: %w", err)
 	}
-	return setup.Reload(ctx)
+	return n.reloader.Reload(ctx)
 }
 
-// ChangeDomain stores the new fqdn, re-issues the cert, rebuilds all.
-func ChangeDomain(ctx context.Context, store *db.Store, opts setup.Options, newDomain string) error {
+// ChangeDomain stores the new fqdn, requests a certificate, and rebuilds configs.
+func (n *Node) ChangeDomain(ctx context.Context, newDomain string) error {
 	newDomain = strings.TrimSpace(strings.ToLower(newDomain))
 	if newDomain == "" {
 		return errors.New("domain cannot be empty")
 	}
 
-	settings, err := setup.Load(store, opts)
+	settings, err := n.LoadSettings()
 	if err != nil {
 		return err
 	}
-	if err := store.SetSetting("domain", newDomain); err != nil {
+	if err := config.ValidateSNIPair(newDomain, settings.RealityServerName, settings.MTProtoTLSDomain); err != nil {
+		return err
+	}
+	if err := n.store.SetSetting(config.KeyDomain, newDomain); err != nil {
 		return fmt.Errorf("update domain setting: %w", err)
 	}
 
-	mgr := acme.New(newDomain, settings.Email, opts.CertsDir(), opts.WebRoot)
+	mgr := acme.New(newDomain, settings.Email, n.opts.CertsDir(), n.opts.WebRoot)
 	if err := mgr.ForceRenew(); err != nil {
-		// Maintain retries in the background; a daemon restart re-runs issuance.
 		slog.Warn("TLS certificate request failed", "error", err)
 	}
 
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return fmt.Errorf("rebuild configs: %w", err)
 	}
 	return nil
 }
 
-// Info reports the node's state: version, tag, transport revision, client count and certificate expiry.
-func GetInfo(store *db.Store, opts setup.Options) (*Info, error) {
-	settings, err := setup.Load(store, opts)
+// GetInfo reports version, tag, transport revision, client count, URLs, and certificate expiry.
+func (n *Node) GetInfo() (*Info, error) {
+	settings, err := n.LoadSettings()
 	if err != nil {
 		return nil, err
 	}
 
-	clients, err := store.GetClients()
+	clients, err := n.store.GetClients()
 	if err != nil {
 		return nil, err
 	}
 
 	certExpires := ""
-	mgr := acme.New(settings.Domain, settings.Email, opts.CertsDir(), opts.WebRoot)
+	mgr := acme.New(settings.Domain, settings.Email, n.opts.CertsDir(), n.opts.WebRoot)
 	if expires, err := mgr.Expires(); err == nil {
 		certExpires = expires.UTC().Format(time.RFC3339)
 	}
@@ -261,10 +323,7 @@ func GetInfo(store *db.Store, opts setup.Options) (*Info, error) {
 			links.MTProtoFakeTLSSecret(settings.MTProtoRawSecret, settings.MTProtoTLSDomain))
 	}
 
-	dohURL := ""
-	if settings.DoHEnabled() {
-		dohURL = "https://" + settings.HTTPSHost() + settings.Transport.DoHPath()
-	}
+	dohURL := links.DoHURL(settings)
 	return &Info{
 		Version:              config.Version,
 		Tag:                  settings.Tag,
@@ -284,40 +343,36 @@ func GetInfo(store *db.Store, opts setup.Options) (*Info, error) {
 		WebProxyURL:          webproxyURL,
 		MTProtoTLSDomain:     settings.MTProtoTLSDomain,
 		MTProtoURL:           mtprotoURL,
-		SingBoxVersion:       updater.CurrentVersion(opts.InstallDir),
+		SingBoxVersion:       updater.CurrentVersion(n.opts.InstallDir),
 		SingBoxImageVersion:  updater.ImageVersion(),
 		DoHEnabled:           settings.DoHEnabled(),
 		DohURL:               dohURL,
 	}, nil
 }
 
-// RotatePaths regenerates the transport paths and rebuilds; every issued link dies. The reality SNI is an operator choice, not a path, so it carries over.
-func RotatePaths(ctx context.Context, store *db.Store, opts setup.Options) (string, error) {
-	settings, err := setup.Load(store, opts)
+// RotatePaths regenerates transport paths while preserving Reality SNI, then rebuilds.
+func (n *Node) RotatePaths(ctx context.Context) (string, error) {
+	settings, err := n.LoadSettings()
 	if err != nil {
 		return "", err
 	}
 	t := transport.Generate()
 	t.RealityServerName = settings.RealityServerName
-	if err := setup.SaveTransport(store, t); err != nil {
+	if err := setup.SaveTransport(n.store, t); err != nil {
 		return "", err
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return "", fmt.Errorf("rebuild configs: %w", err)
 	}
 	return t.Rev(), nil
 }
 
 // SetDoHEnabled turns CoreDNS and the nginx private DoH endpoint on or off.
-func SetDoHEnabled(ctx context.Context, store *db.Store, opts setup.Options, enabled bool) error {
-	value := ""
-	if !enabled {
-		value = "1"
-	}
-	if err := store.SetSetting("doh_disabled", value); err != nil {
+func (n *Node) SetDoHEnabled(ctx context.Context, enabled bool) error {
+	if err := n.store.SetSetting(config.KeyDoHDisabled, config.FormatBool(!enabled)); err != nil {
 		return fmt.Errorf("save doh state: %w", err)
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return fmt.Errorf("rebuild configs: %w", err)
 	}
 	return nil
@@ -331,129 +386,110 @@ type DNSUpdate struct {
 	AWGDNS       []string
 }
 
-// SetDNS validates and updates CoreDNS forward upstreams and/or AmneziaWG client DNS servers in SQLite.
-func SetDNS(ctx context.Context, store *db.Store, upd DNSUpdate) error {
+// SetDNS validates and updates CoreDNS forward upstreams and AmneziaWG client DNS servers.
+func (n *Node) SetDNS(ctx context.Context, upd DNSUpdate) error {
 	var upstreams, awgDNS []string
+	var err error
 	if upd.SetUpstreams {
-		upstreams = make([]string, 0, len(upd.Upstreams))
-		for _, raw := range upd.Upstreams {
-			u := strings.TrimSpace(raw)
-			if u == "" || strings.ContainsAny(u, " \t\r\n{}#\",;") {
-				return fmt.Errorf("invalid CoreDNS upstream %q", u)
-			}
-			upstreams = append(upstreams, u)
+		upstreams, err = config.ValidateDNSUpstreams(upd.Upstreams)
+		if err != nil {
+			return err
 		}
 	}
 	if upd.SetAWGDNS {
-		awgDNS = make([]string, 0, len(upd.AWGDNS))
-		for _, raw := range upd.AWGDNS {
-			ip := strings.TrimSpace(raw)
-			if _, err := netip.ParseAddr(ip); err != nil {
-				return fmt.Errorf("invalid AWG DNS IP %q: %w", ip, err)
-			}
-			awgDNS = append(awgDNS, ip)
+		awgDNS, err = config.ValidateAWGDNS(upd.AWGDNS)
+		if err != nil {
+			return err
 		}
 	}
+	updates := map[string]string{}
 	if upd.SetUpstreams {
-		if err := store.SetSetting("dns_upstreams", strings.Join(upstreams, ",")); err != nil {
-			return fmt.Errorf("save dns_upstreams: %w", err)
-		}
+		updates[config.KeyDNSUpstreams] = strings.Join(upstreams, ",")
 	}
 	if upd.SetAWGDNS {
-		if err := store.SetSetting("awg_dns", strings.Join(awgDNS, ",")); err != nil {
-			return fmt.Errorf("save awg_dns: %w", err)
+		updates[config.KeyAWGDNS] = strings.Join(awgDNS, ",")
+	}
+	if len(updates) > 0 {
+		if err := n.store.SetSettings(updates); err != nil {
+			return fmt.Errorf("save dns settings: %w", err)
 		}
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return fmt.Errorf("rebuild configs: %w", err)
 	}
 	return nil
 }
 
-// SetWebProxyEnabled turns the Telegram Web Proxy bridge (tproxy-server, mtproto-proxy, and nginx /?bridge=) on or off.
-// The stored webproxy_secret stays intact, so re-enabling restores the same bridge and tg://webproxy URLs.
-func SetWebProxyEnabled(ctx context.Context, store *db.Store, opts setup.Options, enabled bool) error {
-	value := ""
-	if !enabled {
-		value = "1"
-	}
-	if err := store.SetSetting("webproxy_disabled", value); err != nil {
+// SetWebProxyEnabled toggles tproxy-server, mtproto-proxy, and nginx /?bridge= while keeping webproxy_secret.
+func (n *Node) SetWebProxyEnabled(ctx context.Context, enabled bool) error {
+	if err := n.store.SetSetting(config.KeyWebProxyDisabled, config.FormatBool(!enabled)); err != nil {
 		return fmt.Errorf("save webproxy state: %w", err)
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return fmt.Errorf("rebuild configs: %w", err)
 	}
 	return nil
 }
 
-// SetTelegramRoute toggles cascade-aware Telegram routing:
-// on cascade entry nodes, pins Telegram CIDRs/domains and Web Proxy Bridge through upstream;
-// on WARP exit nodes, routes Telegram CIDRs/domains and cascaded webproxy (127.0.0.1:2398) direct instead of through WARP.
-func SetTelegramRoute(ctx context.Context, store *db.Store, opts setup.Options, enabled bool) error {
-	value := ""
-	if enabled {
-		value = "1"
-	}
-	if err := store.SetSetting("telegram_route", value); err != nil {
+// SetTelegramRoute toggles cascade-aware Telegram routing on entry and WARP exit nodes.
+func (n *Node) SetTelegramRoute(ctx context.Context, enabled bool) error {
+	if err := n.store.SetSetting(config.KeyTelegramRoute, config.FormatBool(enabled)); err != nil {
 		return fmt.Errorf("save telegram_route: %w", err)
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return fmt.Errorf("rebuild configs: %w", err)
 	}
 	return nil
 }
 
-// SetWebProxyExtraSecrets stores additional 16-byte hex secrets accepted by local mtproto-proxy (-S),
-// allowing cascade entry nodes to forward tproxy-server traffic to this node's mtproto-proxy.
-func SetWebProxyExtraSecrets(ctx context.Context, store *db.Store, opts setup.Options, secrets []string) ([]string, error) {
+// SetWebProxyExtraSecrets stores extra 32-hex secrets accepted by local mtproto-proxy.
+func (n *Node) SetWebProxyExtraSecrets(ctx context.Context, secrets []string) ([]string, error) {
 	cleaned, err := config.CleanWebProxySecrets(secrets)
 	if err != nil {
 		return nil, err
 	}
-	if err := store.SetSetting("webproxy_extra_secrets", strings.Join(cleaned, ",")); err != nil {
+	if err := n.store.SetSetting(config.KeyWebProxyExtraSecrets, strings.Join(cleaned, ",")); err != nil {
 		return nil, fmt.Errorf("save webproxy_extra_secrets: %w", err)
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return nil, fmt.Errorf("rebuild configs: %w", err)
 	}
 	return cleaned, nil
 }
 
-// SetUpstream routes all client traffic through other nodes' hy2:// or vless:// links (cascade), first link preferred;
-// no links goes back to direct.
-func SetUpstream(ctx context.Context, store *db.Store, opts setup.Options, links []string) error {
-	for _, link := range links {
+// SetUpstream routes client traffic through hy2:// or vless:// links in priority order; empty clears to direct.
+func (n *Node) SetUpstream(ctx context.Context, upstreamLinks []string) error {
+	for _, link := range upstreamLinks {
 		if _, err := singbox.UpstreamOutbound(link); err != nil {
 			return err
 		}
 	}
-	if err := store.SetSetting("upstream", strings.Join(links, "\n")); err != nil {
+	if err := n.store.SetSetting(config.KeyUpstream, strings.Join(upstreamLinks, "\n")); err != nil {
 		return fmt.Errorf("save upstream: %w", err)
 	}
-	return setup.Reload(ctx)
+	return n.reloader.Reload(ctx)
 }
 
-// SetEgress registers a Cloudflare WARP device and makes client traffic exit through it; clear goes back to the node's own address.
-func SetEgress(ctx context.Context, store *db.Store, clear bool) error {
+// SetEgress registers a Cloudflare WARP device or clears egress back to direct.
+func (n *Node) SetEgress(ctx context.Context, clear bool) error {
 	value := ""
 	if !clear {
-		acc, err := core.RegisterWARP(ctx)
+		acc, err := registerWARP(ctx)
 		if err != nil {
 			return err
 		}
 		b, _ := json.Marshal(acc)
 		value = string(b)
 	}
-	if err := store.SetSetting("egress", value); err != nil {
+	if err := n.store.SetSetting(config.KeyEgress, value); err != nil {
 		return fmt.Errorf("save egress: %w", err)
 	}
-	return setup.Reload(ctx)
+	return n.reloader.Reload(ctx)
 }
 
-// SetHysteria2HopPorts stores the Hysteria2 UDP port-hopping range ("from:to"); an empty range resets to the default.
-// Subscriptions re-render immediately, while the host DNAT and ufw must be re-applied with HOP=<range>.
-func SetHysteria2HopPorts(ctx context.Context, store *db.Store, opts setup.Options, hopRange string) (string, error) {
-	settings, err := setup.Load(store, opts)
+// SetHysteria2HopPorts stores the Hysteria2 UDP hop range ("from:to"); empty resets to default.
+func (n *Node) SetHysteria2HopPorts(ctx context.Context, hopRange string) (string, error) {
+	settings, err := n.LoadSettings()
 	if err != nil {
 		return "", err
 	}
@@ -465,10 +501,10 @@ func SetHysteria2HopPorts(ctx context.Context, store *db.Store, opts setup.Optio
 		}
 		value = validated
 	}
-	if err := store.SetSetting("hysteria2_hop_ports", value); err != nil {
+	if err := n.store.SetSetting(config.KeyHysteria2HopPorts, value); err != nil {
 		return "", fmt.Errorf("save hysteria2 hop ports: %w", err)
 	}
-	if err := setup.Reload(ctx); err != nil {
+	if err := n.reloader.Reload(ctx); err != nil {
 		return "", fmt.Errorf("rebuild configs: %w", err)
 	}
 	return value, nil
@@ -485,7 +521,6 @@ func egressMode(s config.Settings) string {
 	}
 }
 
-// upstreamHost lists scheme and host:port per upstream without passwords.
 func upstreamHost(setting string) string {
 	var hosts []string
 	for _, link := range singbox.UpstreamLinks(setting) {

@@ -43,12 +43,6 @@ func Generate() *Transport {
 	}
 }
 
-func (t *Transport) XHTTPPath() string   { return t.XHTTP }
-func (t *Transport) WSPath() string      { return t.WS }
-func (t *Transport) UpgradePath() string { return t.Upgrade }
-func (t *Transport) GRPCService() string { return t.GRPC }
-func (t *Transport) RealitySNI() string  { return t.RealityServerName }
-
 func (t *Transport) SubPath(hash string) string {
 	return strings.ReplaceAll(t.Sub, HashToken, safe(hash))
 }

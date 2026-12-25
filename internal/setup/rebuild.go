@@ -23,6 +23,7 @@ import (
 type Snapshot struct {
 	Settings config.Settings
 	Clients  []config.Client
+	HasCert  bool
 	revision []byte
 	applied  []byte
 }
@@ -34,17 +35,25 @@ func ReadSnapshot(ctx context.Context, store *db.Store, opts Options) (Snapshot,
 	if err != nil {
 		return Snapshot{}, err
 	}
-	s, err := parseSettings(values, opts)
+	s, err := config.ParseSettings(values, opts.LogLevel)
 	if err != nil {
 		return Snapshot{}, err
 	}
 	cert := sha256.New()
-	for _, ext := range []string{".crt", ".key"} {
-		data, err := os.ReadFile(filepath.Join(opts.CertsDir(), s.Domain+ext))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return Snapshot{}, err
+	certPath, keyPath := config.CertPaths(opts.InstallDir, s.Domain)
+	hasCert := true
+	for _, item := range []struct {
+		ext  string
+		path string
+	}{{".crt", certPath}, {".key", keyPath}} {
+		data, err := os.ReadFile(item.path)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				return Snapshot{}, err
+			}
+			hasCert = false
 		}
-		cert.Write(fmt.Appendf(nil, "%s:%d:", ext, len(data)))
+		cert.Write(fmt.Appendf(nil, "%s:%d:", item.ext, len(data)))
 		cert.Write(data)
 	}
 	state := sha256.New()
@@ -55,7 +64,7 @@ func ReadSnapshot(ctx context.Context, store *db.Store, opts Options) (Snapshot,
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return Snapshot{}, err
 	}
-	return Snapshot{Settings: s, Clients: clients, revision: fmt.Appendf(nil, "%x %x\n", cert.Sum(nil), state.Sum(nil)), applied: applied}, nil
+	return Snapshot{Settings: s, Clients: clients, HasCert: hasCert, revision: fmt.Appendf(nil, "%x %x\n", cert.Sum(nil), state.Sum(nil)), applied: applied}, nil
 }
 
 // CorefilePath returns the rendered CoreDNS config path under installDir.
@@ -88,17 +97,41 @@ func RebuildAll(ctx context.Context, store *db.Store, opts Options, force Change
 		return err
 	}
 	s := snap.Settings
-	sb, err := singbox.GenerateConfig(s, snap.Clients)
+	ruleDir := opts.RuleSetDir
+	if ruleDir == "" {
+		ruleDir = singbox.RuleSetDir
+	}
+	sb, err := singbox.GenerateConfig(s, snap.Clients, singbox.RenderOptions{
+		InstallDir: opts.InstallDir,
+		HasCert:    snap.HasCert,
+		RuleSetPath: func(tag string) string {
+			p := filepath.Join(ruleDir, tag+".srs")
+			if _, statErr := os.Stat(p); statErr == nil {
+				return p
+			}
+			return ""
+		},
+	})
 	if err != nil {
 		return fmt.Errorf("render sing-box: %w", err)
 	}
-	ng, err := nginx.Files(generatorOptions(s, opts))
+	for _, dir := range []string{opts.SubsDir, opts.LogDir, opts.WebRoot} {
+		if dir != "" {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return fmt.Errorf("create %s: %w", dir, err)
+			}
+		}
+	}
+	ng, err := nginx.Files(nginxRenderOptions(s, opts, snap.HasCert))
 	if err != nil {
 		return fmt.Errorf("render nginx: %w", err)
 	}
 	var tp map[string][]byte
 	if s.WebProxyEnabled() {
-		tp, err = tproxy.Files(opts.InstallDir, s.Domain, s.WebProxySecret, s.WebProxyBackend(), tproxy.DefaultPublicDir)
+		if err := tproxy.EnsureRuntimeFiles(opts.InstallDir, opts.TProxyPublicDir); err != nil {
+			return fmt.Errorf("prepare tproxy: %w", err)
+		}
+		tp, err = tproxy.Files(opts.InstallDir, s.Domain, s.WebProxySecret, s.WebProxyBackend(), opts.TProxyPublicDir)
 		if err != nil {
 			return fmt.Errorf("render tproxy: %w", err)
 		}
@@ -106,18 +139,23 @@ func RebuildAll(ctx context.Context, store *db.Store, opts Options, force Change
 	var cd map[string][]byte
 	if s.DoHEnabled() {
 		cf := CorefilePath(opts.InstallDir)
-		if err := os.MkdirAll(filepath.Dir(cf), 0o755); err != nil {
-			return fmt.Errorf("create coredns dir: %w", err)
-		}
 		cd = map[string][]byte{cf: RenderCorefile(s)}
 	}
 	path := filepath.Join(opts.InstallDir, "config.json")
+	checkSB := func() error { return run(ctx, updater.SingBoxBin(opts.InstallDir), "check", "-c", path) }
+	if opts.CheckSingBox != nil {
+		checkSB = func() error { return opts.CheckSingBox(ctx, path) }
+	}
+	checkNG := func() error { return run(ctx, "nginx", "-t") }
+	if opts.CheckNginx != nil {
+		checkNG = func() error { return opts.CheckNginx(ctx) }
+	}
 	plan := rendered{
 		force:    force,
 		checkAll: restore == nil,
 		sb:       map[string][]byte{path: sb}, ng: ng, tp: tp, cd: cd,
-		checkSB: func() error { return run(ctx, updater.SingBoxBin(opts.InstallDir), "check", "-c", path) },
-		checkNG: func() error { return run(ctx, "nginx", "-t") },
+		checkSB: checkSB,
+		checkNG: checkNG,
 	}
 	return plan.commit(snap, opts, activate, restore)
 }
@@ -179,7 +217,7 @@ func (p rendered) commit(snap Snapshot, opts Options, activate Activate, restore
 	if err = activate(snap.Settings, changes); err != nil {
 		return fmt.Errorf("activate services: %w", err)
 	}
-	if err = files.publish(snap.Settings, snap.Clients); err != nil {
+	if err = files.publish(opts.SubsDir, snap.Settings, snap.Clients); err != nil {
 		return fmt.Errorf("publish subscriptions: %w", err)
 	}
 	if err = files.replace(filepath.Join(opts.DataDir, "applied.rev"), snap.revision, 0600); err != nil {

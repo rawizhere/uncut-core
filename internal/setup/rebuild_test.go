@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -21,7 +22,7 @@ func fixture(t testing.TB, n int) (Snapshot, Options, rendered) {
 	snap := Snapshot{
 		Settings: config.Settings{
 			Domain: "example.org", Transport: transport.Generate(),
-			SubsDir: opts.SubsDir, Protocols: []string{string(config.ProtoVLESSWS)},
+			Protocols: []string{string(config.ProtoVLESSWS)},
 		},
 		revision: []byte("cert new"), applied: []byte("cert old"),
 	}
@@ -193,7 +194,6 @@ func TestPublishCreatesSubsDir(t *testing.T) {
 	snap, opts, p := fixture(t, 1)
 	missing := filepath.Join(t.TempDir(), "nested", "subs")
 	opts.SubsDir = missing
-	snap.Settings.SubsDir = missing
 
 	if err := p.commit(snap, opts, func(config.Settings, Changes) error { return nil }, nil); err != nil {
 		t.Fatal(err)
@@ -214,13 +214,92 @@ func TestRenderCorefile(t *testing.T) {
 	}
 }
 
+func TestRebuildAllEndToEnd(t *testing.T) {
+	root := t.TempDir()
+	store, err := db.New(filepath.Join(root, "uncut.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	if err := store.SetSettings(map[string]string{
+		config.KeyDomain:         "node.example.com",
+		config.KeyWebProxySecret: "0123456789abcdef0123456789abcdef",
+		config.KeyProtocols:      string(config.ProtoVLESSWS) + "," + string(config.ProtoVLESSReality),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveTransport(store, transport.Generate()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddClient(config.Client{UUID: "u1", Name: "alice", SubHash: "subalice"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var sbChecks, ngChecks int
+	opts := Options{
+		DataDir:            filepath.Join(root, "data"),
+		InstallDir:         filepath.Join(root, "install"),
+		WebRoot:            filepath.Join(root, "www"),
+		SubsDir:            filepath.Join(root, "subs"),
+		LogDir:             filepath.Join(root, "logs"),
+		NginxConfDir:       filepath.Join(root, "nginx", "conf.d"),
+		NginxStreamConfDir: filepath.Join(root, "nginx", "stream-conf.d"),
+		TProxyPublicDir:    filepath.Join(root, "tproxy-site"),
+		RuleSetDir:         filepath.Join(root, "rules"),
+		CheckSingBox: func(_ context.Context, cfgPath string) error {
+			sbChecks++
+			if _, err := os.Stat(cfgPath); err != nil {
+				return err
+			}
+			return nil
+		},
+		CheckNginx: func(_ context.Context) error {
+			ngChecks++
+			return nil
+		},
+	}
+
+	var activated Changes
+	err = RebuildAll(t.Context(), store, opts, Changes{}, func(_ config.Settings, c Changes) error {
+		activated = c
+		return nil
+	}, nil)
+	if err != nil {
+		t.Fatalf("RebuildAll: %v", err)
+	}
+	if sbChecks != 1 || ngChecks != 1 {
+		t.Fatalf("expected 1 check each, got sb=%d ng=%d", sbChecks, ngChecks)
+	}
+	if !activated.SingBox || !activated.Nginx || !activated.TProxy || !activated.CoreDNS {
+		t.Fatalf("expected all services changed on initial rebuild, got %+v", activated)
+	}
+	for _, want := range []string{
+		filepath.Join(opts.InstallDir, "config.json"),
+		filepath.Join(opts.NginxConfDir, "uncut.conf"),
+		filepath.Join(opts.NginxStreamConfDir, "uncut-stream.conf"),
+		filepath.Join(opts.InstallDir, "tproxy", "config.json"),
+		CorefilePath(opts.InstallDir),
+		filepath.Join(opts.SubsDir, "subalice"),
+		filepath.Join(opts.DataDir, "applied.rev"),
+	} {
+		if _, err := os.Stat(want); err != nil {
+			t.Errorf("expected rendered file %s: %v", want, err)
+		}
+	}
+	snap, err := ReadSnapshot(t.Context(), store, opts)
+	if err != nil || !snap.Applied() {
+		t.Fatalf("expected snapshot applied after RebuildAll: applied=%v err=%v", snap.Applied(), err)
+	}
+}
+
 func BenchmarkSubscriptions(b *testing.B) {
 	for _, n := range []int{100, 1000} {
 		for _, change := range []bool{false, true} {
 			b.Run(fmt.Sprintf("clients=%d/change=%t", n, change), func(b *testing.B) {
-				snap, _, _ := fixture(b, n)
+				snap, opts, _ := fixture(b, n)
 				var j journal
-				if err := j.publish(snap.Settings, snap.Clients); err != nil {
+				if err := j.publish(opts.SubsDir, snap.Settings, snap.Clients); err != nil {
 					b.Fatal(err)
 				}
 				writes := 0
@@ -232,7 +311,7 @@ func BenchmarkSubscriptions(b *testing.B) {
 						}
 					}
 					j = j[:0]
-					if err := j.publish(snap.Settings, snap.Clients); err != nil {
+					if err := j.publish(opts.SubsDir, snap.Settings, snap.Clients); err != nil {
 						b.Fatal(err)
 					}
 					writes += len(j)

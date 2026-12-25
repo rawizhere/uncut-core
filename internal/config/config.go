@@ -217,9 +217,6 @@ type Settings struct {
 	Hysteria2UpMbps   string   `json:"hysteria2_up_mbps,omitempty"`
 	Hysteria2DownMbps string   `json:"hysteria2_down_mbps,omitempty"`
 	Protocols         []string `json:"protocols,omitempty"`
-	InstallDir        string   `json:"install_dir,omitempty"`
-	SubsDir           string   `json:"subs_dir,omitempty"`
-	LogDir            string   `json:"log_dir,omitempty"`
 	MTProtoRawSecret  string   `json:"mtproto_raw_secret,omitempty"`
 	// WebProxySecret: the tproxy bridge's own 16 bytes, so a leaked webproxy link cannot open the FakeTLS branch.
 	WebProxySecret string `json:"webproxy_secret,omitempty"`
@@ -375,11 +372,6 @@ func ValidateTLSPort(port int) error {
 	return nil
 }
 
-// ValidateAWGPort rejects ports the node or the host layer already owns: the TCP 443 split, Hysteria2's UDP 443, its hop DNAT and the loopback listeners.
-func ValidateAWGPort(port int) error {
-	return ValidateAWGPortForHop(port, Hysteria2HopPortsDefault)
-}
-
 // ValidateAWGPortForHop validates an AmneziaWG UDP listen port against reserved node ports and the active Hysteria2 hop range.
 func ValidateAWGPortForHop(port int, hopRange string) error {
 	if port < 1 || port > 65535 {
@@ -419,6 +411,11 @@ func ParseAndValidateHopPorts(raw string, awgPort int) (string, error) {
 	return fmt.Sprintf("%d:%d", from, to), nil
 }
 
+// FormatHopPortsForURI converts a colon hop range ("20000:30000") to URI dash form ("20000-30000").
+func FormatHopPortsForURI(hopRange string) string {
+	return strings.ReplaceAll(strings.TrimSpace(hopRange), ":", "-")
+}
+
 func parsePortRange(raw string) (int, int, error) {
 	parts := strings.Split(strings.TrimSpace(raw), ":")
 	if len(parts) != 2 {
@@ -447,6 +444,8 @@ const (
 	DefaultHysteria2Bandwidth = "500"
 	DefaultTelegramProxyPort  = "8080"
 	DefaultFingerprint        = "firefox"
+	XHTTPMode                 = "packet-up"
+	XHTTPPaddingBytes         = "137-943"
 
 	// DefaultAmneziaWGPort owns plain UDP when awg_port is unset: outside the Hysteria2 hop range and clear of 80/443/2398.
 	DefaultAmneziaWGPort = 45820

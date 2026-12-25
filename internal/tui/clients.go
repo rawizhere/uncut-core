@@ -7,12 +7,11 @@ import (
 
 	"github.com/charmbracelet/huh"
 	"github.com/rawizhere/uncut-core/internal/config"
-	"github.com/rawizhere/uncut-core/internal/core"
-	"github.com/rawizhere/uncut-core/internal/nodeops"
+	"github.com/rawizhere/uncut-core/internal/links"
 )
 
 func (m *Menu) listClients(ctx context.Context) {
-	list, err := nodeops.ListClients(ctx, m.store, m.opts)
+	list, err := m.node.ListClients(ctx)
 	if err != nil || len(list.Clients) == 0 {
 		fmt.Println("\nNo active clients found.")
 		return
@@ -35,7 +34,7 @@ func (m *Menu) addClient(ctx context.Context) {
 		return
 	}
 
-	view, err := nodeops.AddClient(ctx, m.store, m.opts, name, nil)
+	view, err := m.node.AddClient(ctx, name, nil)
 	if err != nil {
 		fmt.Printf("\nFailed to add client: %v\n\n", err)
 		return
@@ -46,7 +45,7 @@ func (m *Menu) addClient(ctx context.Context) {
 }
 
 func (m *Menu) delClient(ctx context.Context) {
-	clients, _ := m.store.GetClients()
+	clients, _ := m.node.Clients()
 	if len(clients) == 0 {
 		fmt.Println("\nNo clients to delete.")
 		return
@@ -67,7 +66,7 @@ func (m *Menu) delClient(ctx context.Context) {
 		return
 	}
 
-	if err := nodeops.DeleteClient(ctx, m.store, m.opts, targetUUID); err != nil {
+	if err := m.node.DeleteClient(ctx, targetUUID); err != nil {
 		fmt.Printf("\nError deleting client: %v\n", err)
 		return
 	}
@@ -75,7 +74,7 @@ func (m *Menu) delClient(ctx context.Context) {
 }
 
 func (m *Menu) showClientDetails(ctx context.Context) {
-	clients, _ := m.store.GetClients()
+	clients, _ := m.node.Clients()
 	if len(clients) == 0 {
 		fmt.Println("\nNo clients available.")
 		return
@@ -102,7 +101,7 @@ func (m *Menu) showClientDetails(ctx context.Context) {
 
 	for {
 		// Re-read every round: a protocol or state change below rewrites the client.
-		client, err := m.store.GetClientByUUID(selectedUUID)
+		client, err := m.node.ClientByUUID(selectedUUID)
 		if err != nil {
 			fmt.Printf("Client error: %v\n", err)
 			return
@@ -157,9 +156,9 @@ func (m *Menu) showClientDetails(ctx context.Context) {
 				fmt.Println("Failed to load settings.")
 				break
 			}
-			links := core.GenerateClientLinks(*client, *s)
+			rawLinks := links.GenerateClientLinks(*client, *s)
 			fmt.Printf("\nRaw Links for %s:\n", client.Name)
-			for _, l := range links {
+			for _, l := range rawLinks {
 				fmt.Println(l)
 			}
 		case "protocols":
@@ -188,20 +187,20 @@ func (m *Menu) showClientDetails(ctx context.Context) {
 				),
 			)
 			if err := pForm.Run(); err == nil && len(currentSelected) > 0 {
-				if _, err := nodeops.SetClientProtocols(ctx, m.store, m.opts, client.Name, currentSelected); err != nil {
+				if _, err := m.node.SetClientProtocols(ctx, client.Name, currentSelected); err != nil {
 					fmt.Printf("Error: %v\n", err)
 					break
 				}
 				fmt.Println("\nClient protocols updated.")
 			}
 		case "inherit":
-			if _, err := nodeops.InheritClientProtocols(ctx, m.store, m.opts, client.Name); err != nil {
+			if _, err := m.node.InheritClientProtocols(ctx, client.Name); err != nil {
 				fmt.Printf("Error: %v\n", err)
 				break
 			}
 			fmt.Println("\nClient now inherits the server protocol set.")
 		case "toggle_disabled":
-			view, err := nodeops.SetClientDisabled(ctx, m.store, m.opts, client.UUID, !client.Disabled)
+			view, err := m.node.SetClientDisabled(ctx, client.UUID, !client.Disabled)
 			if err != nil {
 				fmt.Printf("Error: %v\n", err)
 				break
@@ -216,7 +215,7 @@ func (m *Menu) showClientDetails(ctx context.Context) {
 			if client.Egress == "direct" {
 				next = "inherit"
 			}
-			view, err := nodeops.SetClientEgress(ctx, m.store, m.opts, client.UUID, next)
+			view, err := m.node.SetClientEgress(ctx, client.UUID, next)
 			if err != nil {
 				fmt.Printf("Error: %v\n", err)
 				break

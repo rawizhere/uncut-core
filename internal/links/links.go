@@ -1,4 +1,4 @@
-// Package links turns the node's domain and MTProto secret into client URLs.
+// Package links renders all client-facing URLs, subscriptions, configs, and QR codes.
 package links
 
 import (
@@ -8,7 +8,17 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+
+	"github.com/rawizhere/uncut-core/internal/config"
 )
+
+// DoHURL returns the node's private DoH endpoint URL, or empty when DoH is disabled.
+func DoHURL(s config.Settings) string {
+	if !s.DoHEnabled() || s.Transport == nil {
+		return ""
+	}
+	return "https://" + s.HTTPSHost() + s.Transport.DoHPath()
+}
 
 // DeriveCapability: HMAC-SHA256(domain, secret); unparseable secret yields "".
 func DeriveCapability(domain, secretHex string) string {

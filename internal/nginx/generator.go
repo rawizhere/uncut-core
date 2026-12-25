@@ -1,77 +1,67 @@
 package nginx
 
 import (
+	"cmp"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"text/template"
 
 	"github.com/rawizhere/uncut-core/internal/config"
-	"github.com/rawizhere/uncut-core/internal/transport"
 )
 
 const (
 	subsZoneName = "anti_subs"
 	subsRate     = "10r/s"
 
+	DefaultConfDir = "/etc/nginx/conf.d"
 	// StreamConfDir sits at nginx MAIN context; conf.d is http-only.
 	StreamConfDir  = "/etc/nginx/stream-conf.d"
 	StreamFileName = "uncut-stream.conf"
 )
 
-type GeneratorOptions struct {
-	Domain          string
-	InstallDir      string
-	SubsDir         string
-	LogDir          string
-	WebRoot         string
-	ActiveProtocols []string
-	Transport       *transport.Transport
-	// RealityServerName: the SNI routed to the reality inbound, not https.
-	RealityServerName string
-	MTProtoTLSDomain  string
-	WebProxyEnabled   bool
-	DoHEnabled        bool
+// RenderOptions supplies the persisted settings and filesystem layout for pure nginx config rendering.
+type RenderOptions struct {
+	Settings      config.Settings
+	InstallDir    string
+	SubsDir       string
+	LogDir        string
+	WebRoot       string
+	ConfDir       string
+	StreamConfDir string
+	HasCert       bool
 }
 
-// conf.d always exists: the image installs nginx.org nginx.
-const (
-	confDir    = "/etc/nginx/conf.d"
-	serverFile = confDir + "/uncut.conf"
-	limitsFile = confDir + "/00-uncut-limits.conf"
-)
-
-// Files renders every nginx file by path and creates the directories they and the server config point at; the caller writes and checks them as one set.
-func Files(opts GeneratorOptions) (map[string][]byte, error) {
-	for _, dir := range []string{confDir, opts.SubsDir, opts.LogDir, opts.WebRoot, StreamConfDir} {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, fmt.Errorf("create %s: %w", dir, err)
-		}
-	}
-	// The stream splitter lives at main context, outside the server conf.
-	streamBody, err := GenerateStreamConfig(opts)
+// Files renders all nginx config files by target path with no filesystem side effects.
+func Files(opts RenderOptions) (map[string][]byte, error) {
+	confDir := cmp.Or(opts.ConfDir, DefaultConfDir)
+	streamDir := cmp.Or(opts.StreamConfDir, StreamConfDir)
+	streamBody, err := GenerateStreamConfig(opts.Settings)
 	if err != nil {
 		return nil, err
 	}
 	return map[string][]byte{
-		serverFile: []byte(GenerateServerConfig(opts)),
-		filepath.Join(StreamConfDir, StreamFileName): []byte(streamBody),
-		limitsFile: fmt.Appendf(nil, "limit_req_zone $binary_remote_addr zone=%s:10m rate=%s;\n", subsZoneName, subsRate),
+		filepath.Join(confDir, "uncut.conf"):           []byte(GenerateServerConfig(opts)),
+		filepath.Join(streamDir, StreamFileName):       []byte(streamBody),
+		filepath.Join(confDir, "00-uncut-limits.conf"): fmt.Appendf(nil, "limit_req_zone $binary_remote_addr zone=%s:10m rate=%s;\n", subsZoneName, subsRate),
 	}, nil
 }
 
-// GenerateStreamConfig splits TCP 443 by SNI: reality goes to 18443 (stripper) then 8443, FakeTLS goes to 12399 (stripper) then 2399, and everything else goes to 8442 (with proxy_protocol). A tls domain equal to the reality SNI is an error.
-func GenerateStreamConfig(opts GeneratorOptions) (string, error) {
-	sni := strings.ToLower(strings.TrimSpace(opts.RealityServerName))
-	tlsDomain := strings.ToLower(strings.TrimSpace(opts.MTProtoTLSDomain))
+// GenerateStreamConfig splits TCP 443 by SNI between Reality, MTProto FakeTLS, and HTTPS.
+func GenerateStreamConfig(s config.Settings) (string, error) {
+	sni := strings.ToLower(strings.TrimSpace(s.RealityServerName))
+	tlsDomain := strings.ToLower(strings.TrimSpace(s.MTProtoTLSDomain))
 
-	if tlsDomain != "" && tlsDomain == sni {
-		return "", fmt.Errorf("mtproto tls domain %q collides with the reality SNI: one SNI can hold only one map key", tlsDomain)
+	if err := config.ValidateSNIPair("", sni, tlsDomain); err != nil {
+		return "", err
+	}
+	// Skip FakeTLS rather than breaking TCP 443 if an older DB stored a domain matching s.Domain.
+	if tlsDomain != "" && tlsDomain == strings.ToLower(strings.TrimSpace(s.Domain)) {
+		tlsDomain = ""
 	}
 
-	active := make(map[string]bool, len(opts.ActiveProtocols))
-	for _, p := range config.ResolveProtocols(opts.ActiveProtocols) {
+	active := make(map[string]bool, len(s.Protocols))
+	for _, p := range config.ResolveProtocols(s.Protocols) {
 		active[p] = true
 	}
 	realityActive := sni != "" && active[string(config.ProtoVLESSReality)]
@@ -116,18 +106,11 @@ stream {
 	return body, nil
 }
 
-func GenerateServerConfig(opts GeneratorOptions) string {
-	active := make(map[string]bool, len(opts.ActiveProtocols))
-	for _, p := range config.ResolveProtocols(opts.ActiveProtocols) {
+func GenerateServerConfig(opts RenderOptions) string {
+	s := opts.Settings
+	active := make(map[string]bool, len(s.Protocols))
+	for _, p := range config.ResolveProtocols(s.Protocols) {
 		active[p] = true
-	}
-
-	// HTTP-01 needs nginx up, but the ssl server needs a cert. Render 443 only once the files exist; Maintain re-renders after issuance.
-	certful := true
-	for _, ext := range []string{".crt", ".key"} {
-		if _, err := os.Stat(filepath.Join(opts.InstallDir, "certs", "certificates", opts.Domain+ext)); err != nil {
-			certful = false
-		}
 	}
 
 	var sb strings.Builder
@@ -136,21 +119,21 @@ func GenerateServerConfig(opts GeneratorOptions) string {
 		WS:           active[string(config.ProtoVLESSWS)],
 		Upgrade:      active[string(config.ProtoVLESSHTTPUpgrade)],
 		GRPC:         active[string(config.ProtoVLESSGRPC)],
-		WebProxy:     opts.WebProxyEnabled,
-		DoH:          opts.DoHEnabled,
-		Cert:         certful,
-		Domain:       opts.Domain,
+		WebProxy:     s.WebProxyEnabled(),
+		DoH:          s.DoHEnabled(),
+		Cert:         opts.HasCert,
+		Domain:       s.Domain,
 		WebRoot:      opts.WebRoot,
 		LogDir:       opts.LogDir,
 		InstallDir:   opts.InstallDir,
-		SubLocation:  opts.Transport.SubLocation(),
+		SubLocation:  s.Transport.SubLocation(),
 		SubsZone:     subsZoneName,
 		SubsDir:      opts.SubsDir,
-		DoHPath:      opts.Transport.DoHPath(),
-		XHTTPPath:    opts.Transport.XHTTPPath(),
-		WSPath:       opts.Transport.WSPath(),
-		UpgradePath:  opts.Transport.UpgradePath(),
-		GRPCService:  opts.Transport.GRPCService(),
+		DoHPath:      s.Transport.DoHPath(),
+		XHTTPPath:    s.Transport.XHTTP,
+		WSPath:       s.Transport.WS,
+		UpgradePath:  s.Transport.Upgrade,
+		GRPCService:  s.Transport.GRPC,
 		TelegramPort: config.DefaultTelegramProxyPort,
 		Ports:        config.Ports,
 	}); err != nil {
