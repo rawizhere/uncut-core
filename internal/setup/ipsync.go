@@ -64,7 +64,10 @@ func SyncServerIP(ctx context.Context, store *db.Store, client *http.Client, for
 		return "", false, fmt.Errorf("detect public ip: %w", err)
 	}
 
-	savedIP, _ := store.GetSetting(config.KeyServerIP)
+	savedIP, err := get(store, config.KeyServerIP)
+	if err != nil {
+		return "", false, err
+	}
 
 	if force || savedIP != currentIP {
 		if err := store.SetSetting(config.KeyServerIP, currentIP); err != nil {

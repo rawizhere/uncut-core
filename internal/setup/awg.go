@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -57,9 +58,7 @@ func randIntRange(minVal, maxVal int) int {
 func RandomAWGObfs() config.AWGObfs {
 	s1 := randIntRange(15, 64)
 	s2 := randIntRange(15, 64)
-	for s1+56 == s2 {
-		s2 = randIntRange(15, 64)
-	}
+
 	h := make([]int, 0, 4)
 	for len(h) < 4 {
 		v := randIntRange(100000, 2147483647)
@@ -93,13 +92,17 @@ func RandomAWGObfs() config.AWGObfs {
 
 // EnsureAWGServerKeys generates the AmneziaWG server pair, header protection key, and per-node obfuscation parameters once.
 func EnsureAWGServerKeys(store *db.Store) error {
-	priv, _ := store.GetSetting(config.KeyAWGPrivateKey)
-	pub, _ := store.GetSetting(config.KeyAWGPublicKey)
-	header, _ := store.GetSetting(config.KeyAWGHeaderKey)
-	obfsRaw, _ := store.GetSetting(config.KeyAWGObfs)
-
+	values, err := store.Settings()
+	if err != nil {
+		return err
+	}
+	priv, pub := values[config.KeyAWGPrivateKey], values[config.KeyAWGPublicKey]
+	header, obfsRaw := values[config.KeyAWGHeaderKey], values[config.KeyAWGObfs]
 	updates := map[string]string{}
-	if priv == "" || pub == "" || header == "" {
+	if (priv == "") != (pub == "") {
+		return fmt.Errorf("incomplete AWG key pair")
+	}
+	if priv == "" {
 		var err error
 		priv, pub, err = RandomWGKeyPair()
 		if err != nil {
@@ -107,6 +110,8 @@ func EnsureAWGServerKeys(store *db.Store) error {
 		}
 		updates[config.KeyAWGPrivateKey] = priv
 		updates[config.KeyAWGPublicKey] = pub
+	}
+	if header == "" {
 		updates[config.KeyAWGHeaderKey] = RandomAWGSecret()
 	}
 	if obfsRaw == "" {
@@ -156,7 +161,7 @@ func BackfillClientAWG(store *db.Store) error {
 			c.AWG.IP = ip
 			used[ip] = true
 		}
-		if err := store.AddClient(*c); err != nil {
+		if _, err := store.MutateClient(context.Background(), c.UUID, func(current *config.Client) error { current.AWG = c.AWG; return nil }); err != nil {
 			return fmt.Errorf("backfill awg keys for %s: %w", c.Name, err)
 		}
 		slog.Info("Generated AmneziaWG peer keys", "client", c.Name, "address", c.AWG.IP)

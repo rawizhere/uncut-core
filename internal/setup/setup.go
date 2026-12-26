@@ -3,8 +3,10 @@ package setup
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -66,7 +68,7 @@ func Bootstrap(ctx context.Context, store *db.Store, cfg *config.AppConfig, opts
 		slog.Warn("Public IP detection failed", "error", err)
 	}
 
-	fresh, err := ensureRealityKeys(store)
+	seed, err := ensureRealityKeys(store)
 	if err != nil {
 		return config.Settings{}, err
 	}
@@ -76,7 +78,11 @@ func Bootstrap(ctx context.Context, store *db.Store, cfg *config.AppConfig, opts
 	}
 
 	for key, n := range map[string]int{config.KeyRealityShortID: 8, config.KeyMTProtoRawSecret: 16, config.KeyWebProxySecret: 16} {
-		if get(store, key) != "" {
+		value, err := get(store, key)
+		if err != nil {
+			return config.Settings{}, err
+		}
+		if value != "" {
 			continue
 		}
 		if err := store.SetSetting(key, RandomHex(n)); err != nil {
@@ -119,7 +125,16 @@ func Bootstrap(ctx context.Context, store *db.Store, cfg *config.AppConfig, opts
 		return config.Settings{}, err
 	}
 
-	if fresh {
+	raw, err := get(store, config.KeyTransport)
+	if err != nil {
+		return config.Settings{}, err
+	}
+	if raw == "" {
+		if err := SaveTransport(store, transport.Generate()); err != nil {
+			return config.Settings{}, err
+		}
+	}
+	if seed {
 		clientNames := cfg.Clients
 		if clientNames == "" {
 			clientNames = "admin"
@@ -129,9 +144,12 @@ func Bootstrap(ctx context.Context, store *db.Store, cfg *config.AppConfig, opts
 			if name == "" {
 				continue
 			}
-			if _, err := AddClient(store, name, nil); err != nil {
-				slog.Warn("Failed to seed initial client", "name", name, "error", err)
+			if _, err := AddClient(store, name, nil); err != nil && !errors.Is(err, ErrClientExists) {
+				return config.Settings{}, fmt.Errorf("seed client %q: %w", name, err)
 			}
+		}
+		if err := store.SetSetting(seedPending, ""); err != nil {
+			return config.Settings{}, err
 		}
 	}
 
@@ -142,16 +160,6 @@ func Load(store *db.Store, opts Options) (config.Settings, error) {
 	values, err := store.Settings()
 	if err != nil {
 		return config.Settings{}, err
-	}
-	if values[config.KeyTransport] == "" {
-		t := transport.Generate()
-		if err := SaveTransport(store, t); err != nil {
-			return config.Settings{}, err
-		}
-		values, err = store.Settings()
-		if err != nil {
-			return config.Settings{}, err
-		}
 	}
 	return config.ParseSettings(values, opts.LogLevel)
 }
@@ -201,12 +209,20 @@ func nginxRenderOptions(settings config.Settings, opts Options, hasCert bool) ng
 	}
 }
 
-// ensureRealityKeys generates the reality pair once; true means it just did, which marks the node's first init.
-func ensureRealityKeys(store *db.Store) (bool, error) {
-	if get(store, config.KeyRealityPrivateKey) != "" && get(store, config.KeyRealityPublicKey) != "" {
-		return false, nil
-	}
+const seedPending = "seed_clients_pending"
 
+func ensureRealityKeys(store *db.Store) (bool, error) {
+	values, err := store.Settings()
+	if err != nil {
+		return false, err
+	}
+	priv, pub := values[config.KeyRealityPrivateKey], values[config.KeyRealityPublicKey]
+	if priv != "" && pub != "" {
+		return values[seedPending] == "1", nil
+	}
+	if priv != "" || pub != "" {
+		return false, errors.New("incomplete Reality key pair")
+	}
 	privKey, pubKey, err := X25519KeyPair()
 	if err != nil {
 		return false, fmt.Errorf("generate reality key pair: %w", err)
@@ -215,7 +231,7 @@ func ensureRealityKeys(store *db.Store) (bool, error) {
 	privStr := base64.RawURLEncoding.EncodeToString(privKey)
 	pubStr := base64.RawURLEncoding.EncodeToString(pubKey)
 
-	if err := store.SetSettings(map[string]string{config.KeyRealityPrivateKey: privStr, config.KeyRealityPublicKey: pubStr}); err != nil {
+	if err := store.SetSettings(map[string]string{config.KeyRealityPrivateKey: privStr, config.KeyRealityPublicKey: pubStr, seedPending: "1"}); err != nil {
 		return false, fmt.Errorf("save reality key pair: %w", err)
 	}
 
@@ -224,8 +240,8 @@ func ensureRealityKeys(store *db.Store) (bool, error) {
 }
 
 func setting(store *db.Store, key, fallback string) (string, error) {
-	if val, err := store.GetSetting(key); err == nil {
-		return val, nil
+	if val, err := store.GetSetting(key); !errors.Is(err, sql.ErrNoRows) {
+		return val, err
 	}
 	if fallback == "" {
 		return "", fmt.Errorf("setting %q is not configured", key)
@@ -236,20 +252,24 @@ func setting(store *db.Store, key, fallback string) (string, error) {
 	return fallback, nil
 }
 
-func get(store *db.Store, key string) string {
+func get(store *db.Store, key string) (string, error) {
 	value, err := store.GetSetting(key)
-	if err != nil {
-		return ""
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
 	}
-	return value
+	return value, err
 }
 
 // mergeDefaultProtocols appends post-init default protocols to a non-explicit server list; an explicit one stays alone (merging resurrected disabled protocols).
 func mergeDefaultProtocols(store *db.Store) error {
 	defaults := config.DefaultProtocolNames()
 
-	if !config.ParseBool(get(store, config.KeyProtocolsExplicit)) {
-		stored := config.SplitList(get(store, config.KeyProtocols))
+	values, err := store.Settings()
+	if err != nil {
+		return err
+	}
+	if !config.ParseBool(values[config.KeyProtocolsExplicit]) {
+		stored := config.SplitList(values[config.KeyProtocols])
 		merged, added := mergeMissing(stored, defaults)
 		if added > 0 {
 			if err := store.SetSetting(config.KeyProtocols, strings.Join(merged, ",")); err != nil {

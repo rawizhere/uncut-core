@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/go-acme/lego/v4/certcrypto"
@@ -68,20 +71,33 @@ func (m *Manager) ForceRenew() error {
 	return m.issue()
 }
 
-// Maintain keeps the certificate of whatever domain current() names valid; the manager is rebuilt every round, so a change-domain lands without a daemon restart. Failures retry with backoff.
 func Maintain(ctx context.Context, current func() (*Manager, error), onRenew func()) {
+	MaintainWithRetry(ctx, current, func() error {
+		if onRenew != nil {
+			onRenew()
+		}
+		return nil
+	})
+}
+
+// MaintainWithRetry retries activation without placing another certificate order.
+func MaintainWithRetry(ctx context.Context, current func() (*Manager, error), onRenew func() error) {
+	pending := false
 	backoff := 5 * time.Second
 	for {
 		wait := checkInterval
 		m, err := current()
 		if err == nil {
-			var issued bool
-			if issued, err = m.Ensure(); err == nil && issued && onRenew != nil {
-				onRenew()
+			if !pending {
+				pending, err = m.Ensure()
+			}
+			if err == nil && pending && onRenew != nil {
+				err = onRenew()
+				pending = err != nil
 			}
 		}
 		if err != nil {
-			slog.Warn("Certificate issuance failed, retrying", "backoff", backoff, "error", err)
+			slog.Warn("Certificate maintenance failed, retrying", "backoff", backoff, "error", err)
 			wait = backoff
 			backoff = min(backoff*2, 10*time.Minute)
 		} else {
@@ -96,7 +112,7 @@ func Maintain(ctx context.Context, current func() (*Manager, error), onRenew fun
 }
 
 func (m *Manager) valid() bool {
-	cert, err := m.Certificate()
+	cert, err := m.Inspect()
 	if err != nil {
 		return false
 	}
@@ -127,24 +143,164 @@ func (m *Manager) Certificate() (*x509.Certificate, error) {
 	return x509.ParseCertificate(block.Bytes)
 }
 
-func (m *Manager) getAccountKey() (crypto.PrivateKey, error) {
-	keyPath := filepath.Join(m.certsDir, "acme_account.key")
-	if data, err := os.ReadFile(keyPath); err == nil {
-		block, _ := pem.Decode(data)
-		if block != nil {
-			if key, err := x509.ParseECPrivateKey(block.Bytes); err == nil {
-				return key, nil
-			}
+func validatePair(domain string, cert, key []byte) (*x509.Certificate, error) {
+	pair, err := tls.X509KeyPair(cert, key)
+	if err != nil {
+		return nil, err
+	}
+	leaf, err := x509.ParseCertificate(pair.Certificate[0])
+	if err != nil {
+		return nil, err
+	}
+	if err = leaf.VerifyHostname(domain); err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
+		return nil, errors.New("certificate outside validity period")
+	}
+	return leaf, nil
+}
+
+func (m *Manager) Inspect() (*x509.Certificate, error) {
+	cert, err := os.ReadFile(m.CertPath())
+	if err != nil {
+		return nil, err
+	}
+	key, err := os.ReadFile(m.KeyPath())
+	if err != nil {
+		return nil, err
+	}
+	return validatePair(m.domain, cert, key)
+}
+
+func (m *Manager) lock() (*os.File, error) {
+	if err := os.MkdirAll(m.certsDir, 0755); err != nil {
+		return nil, err
+	}
+	dir, err := os.Open(m.certsDir)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		_ = dir.Close()
+		return nil, err
+	}
+	return dir, nil
+}
+
+// Install switches both stable paths through one generation symlink.
+func (m *Manager) Install(cert, key []byte) error {
+	if !filepath.IsLocal(m.domain) || filepath.Base(m.domain) != m.domain || m.domain == "." {
+		return errors.New("invalid certificate domain")
+	}
+	if _, err := validatePair(m.domain, cert, key); err != nil {
+		return err
+	}
+	lock, err := m.lock()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	root := filepath.Join(m.certsDir, "."+m.domain)
+	if err = os.MkdirAll(root, 0700); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(root, "pair-")
+	if err != nil {
+		return err
+	}
+	published := false
+	defer func() {
+		if !published {
+			_ = os.RemoveAll(dir)
 		}
+	}()
+	for name, data := range map[string][]byte{"cert": cert, "key": key} {
+		mode := os.FileMode(0600)
+		if name == "cert" {
+			mode = 0644
+		}
+		if err = config.WriteFileAtomic(filepath.Join(dir, name), data, mode); err != nil {
+			return err
+		}
+	}
+	current := filepath.Join(root, "current")
+	old, _ := os.Readlink(current)
+	for path, name := range map[string]string{m.CertPath(): "cert", m.KeyPath(): "key"} {
+		target := filepath.Join(filepath.Base(root), "current", name)
+		if link, _ := os.Readlink(path); link == target {
+			continue
+		}
+		if _, err = os.Lstat(path); err == nil {
+			if _, err = os.Stat(current); errors.Is(err, os.ErrNotExist) {
+				legacy, err := os.MkdirTemp(root, "pair-")
+				if err != nil {
+					return err
+				}
+				for previous, label := range map[string]string{m.CertPath(): "cert", m.KeyPath(): "key"} {
+					if err = os.Link(previous, filepath.Join(legacy, label)); err != nil && !errors.Is(err, os.ErrNotExist) {
+						return err
+					}
+				}
+				old = filepath.Base(legacy)
+				if err = os.Symlink(old, current); err != nil {
+					return err
+				}
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		tmp := filepath.Join(dir, "link")
+		if err = os.Symlink(target, tmp); err != nil {
+			return err
+		}
+		if err = os.Rename(tmp, path); err != nil {
+			return err
+		}
+	}
+	next := filepath.Join(dir, "next")
+	if err = os.Symlink(filepath.Base(dir), next); err != nil {
+		return err
+	}
+	if err = os.Rename(next, current); err != nil {
+		return err
+	}
+	published = true
+	if strings.HasPrefix(old, "pair-") && filepath.Base(old) == old {
+		_ = os.RemoveAll(filepath.Join(root, old))
+	}
+	return nil
+}
+
+func (m *Manager) getAccountKey() (crypto.PrivateKey, error) {
+	lock, err := m.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	path := filepath.Join(m.certsDir, "acme_account.key")
+	data, err := os.ReadFile(path)
+	if err == nil {
+		block, _ := pem.Decode(data)
+		if block == nil {
+			return nil, errors.New("invalid ACME account key")
+		}
+		return x509.ParseECPrivateKey(block.Bytes)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
-		return nil, fmt.Errorf("generate account key: %w", err)
+		return nil, err
 	}
-	keyDER, err := x509.MarshalECPrivateKey(key)
-	if err == nil {
-		_ = os.MkdirAll(m.certsDir, 0o755)
-		_ = config.WriteFileAtomic(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600)
+	der, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	if err = config.WriteFileAtomic(path, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der}), 0600); err != nil {
+		return nil, err
 	}
 	return key, nil
 }
@@ -194,16 +350,9 @@ func (m *Manager) issue() error {
 		return fmt.Errorf("certificate obtain: %w", err)
 	}
 
-	if err := os.MkdirAll(m.certsDir, 0o755); err != nil {
-		return fmt.Errorf("create certs dir: %w", err)
-	}
-	if err := config.WriteFileAtomic(m.CertPath(), res.Certificate, 0o644); err != nil {
+	if err := m.Install(res.Certificate, res.PrivateKey); err != nil {
 		return err
 	}
-	if err := config.WriteFileAtomic(m.KeyPath(), res.PrivateKey, 0o600); err != nil {
-		return err
-	}
-
 	slog.Info("Issued TLS certificate", "domain", m.domain, "ca", "letsencrypt")
 	return nil
 }

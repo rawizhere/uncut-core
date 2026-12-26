@@ -11,9 +11,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/rawizhere/uncut-core/internal/config"
@@ -124,8 +126,13 @@ func ensureSiteIndex(publicDir string) error {
 	}
 
 	indexPath := filepath.Join(publicDir, "index.html")
-	if _, err := os.Stat(indexPath); err == nil {
+	if info, err := os.Lstat(indexPath); err == nil {
+		if !info.Mode().IsRegular() {
+			return errors.New("expected a regular site index")
+		}
 		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 
 	indexHTML := `<!DOCTYPE html><html><head><meta name="robots" content="noindex"></head><body></body></html>`
@@ -134,17 +141,31 @@ func ensureSiteIndex(publicDir string) error {
 
 // ensureTokenKey provisions a persistent 32-byte key file required by tproxy-server (>= d98eea77) for local carrier token signing.
 func ensureTokenKey(path string) error {
-	if info, err := os.Stat(path); err == nil {
+	if info, err := os.Lstat(path); err == nil {
+		if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+			return errors.New("expected a regular token key with mode 0600")
+		}
 		if info.Size() == 32 {
 			return nil
 		}
 		return fmt.Errorf("token key %s has %d bytes, want 32", path, info.Size())
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return fmt.Errorf("generate token key: %w", err)
 	}
-	return config.WriteFileAtomic(path, key, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(path), ".token-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	_, err = f.Write(key)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Link(f.Name(), path)
 }
 
 // DefaultPublicDir is where the operator-owned public site lives on a node.
@@ -225,17 +246,10 @@ func MaintainTelegramSecrets(ctx context.Context, shouldRun func() bool, onChang
 		if shouldRun != nil && !shouldRun() {
 			return
 		}
-		changed := false
-		for _, f := range []struct{ url, path, marker string }{
-			{"https://core.telegram.org/getProxySecret", "/etc/mtproxy/proxy-secret", ""},
-			{"https://core.telegram.org/getProxyConfig", "/etc/mtproxy/proxy-multi.conf", "proxy_for"},
-		} {
-			c, err := refreshFile(ctx, f.url, f.path, f.marker)
-			if err != nil {
-				slog.Warn("Telegram proxy file refresh failed, keeping the current one", "url", f.url, "error", err)
-				continue
-			}
-			changed = changed || c
+		changed, err := refreshPair(ctx, "/etc/mtproxy", "https://core.telegram.org/getProxySecret", "https://core.telegram.org/getProxyConfig")
+		if err != nil {
+			slog.Warn("Telegram proxy refresh failed", "error", err)
+			return
 		}
 		if changed && onChange != nil {
 			onChange()
@@ -255,29 +269,101 @@ func MaintainTelegramSecrets(ctx context.Context, shouldRun func() bool, onChang
 	}
 }
 
-// refreshFile replaces path with the body at url when it differs; a body without marker is an error page, not a config.
-func refreshFile(ctx context.Context, url, path, marker string) (bool, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func refreshPair(ctx context.Context, dir, secretURL, configURL string) (bool, error) {
+	stage, err := os.MkdirTemp(dir, ".refresh-")
 	if err != nil {
 		return false, err
+	}
+	defer func() { _ = os.RemoveAll(stage) }()
+	secret, conf := filepath.Join(dir, "proxy-secret"), filepath.Join(dir, "proxy-multi.conf")
+	s, c := filepath.Join(stage, "secret"), filepath.Join(stage, "config")
+	if err = refreshFile(ctx, secretURL, s, true); err != nil {
+		return false, err
+	}
+	if err = refreshFile(ctx, configURL, c, false); err != nil {
+		return false, err
+	}
+	oldSecret, err := os.ReadFile(secret)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	oldConfig, err := os.ReadFile(conf)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	newSecret, err := os.ReadFile(s)
+	if err != nil {
+		return false, err
+	}
+	newConfig, err := os.ReadFile(c)
+	if err != nil {
+		return false, err
+	}
+	if bytes.Equal(oldSecret, newSecret) && bytes.Equal(oldConfig, newConfig) {
+		return false, nil
+	}
+	backup := filepath.Join(stage, "old")
+	hasBackup := false
+	if err = os.Link(secret, backup); err == nil {
+		hasBackup = true
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	if err = os.Rename(s, secret); err != nil {
+		return false, err
+	}
+	if err = os.Rename(c, conf); err != nil {
+		if hasBackup {
+			return false, errors.Join(err, os.Rename(backup, secret))
+		}
+		return false, errors.Join(err, os.Remove(secret))
+	}
+	return true, nil
+}
+
+func validTelegramFile(data []byte, secret bool) bool {
+	if secret {
+		return len(data) >= 32 && len(data)%16 == 0 && len(data) <= 4096 && bytes.IndexFunc(data, func(r rune) bool { return r < 32 || r > 126 }) >= 0 && !bytes.Equal(data, bytes.Repeat(data[:1], len(data)))
+	}
+	found := false
+	for line := range strings.Lines(string(data)) {
+		fields := strings.Fields(line)
+		if len(fields) == 0 || fields[0] != "proxy_for" {
+			continue
+		}
+		if len(fields) != 3 || !strings.HasSuffix(fields[2], ";") {
+			return false
+		}
+		if _, err := strconv.Atoi(fields[1]); err != nil {
+			return false
+		}
+		if _, err := netip.ParseAddrPort(strings.TrimSuffix(fields[2], ";")); err != nil {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func refreshFile(ctx context.Context, url, path string, secret bool) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return err
 	}
 	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("status %d", resp.StatusCode)
+		return fmt.Errorf("status %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	if err != nil {
-		return false, err
+		return err
 	}
-	if len(data) == 0 || !bytes.Contains(data, []byte(marker)) {
-		return false, errors.New("unexpected body")
+	if len(data) > 1<<20 || !validTelegramFile(data, secret) {
+		return errors.New("invalid Telegram proxy file")
 	}
-	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
-		return false, nil
-	}
-	return true, config.WriteFileAtomic(path, data, 0o640)
+	return config.WriteFileAtomic(path, data, 0640)
 }

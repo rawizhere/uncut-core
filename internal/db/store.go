@@ -6,8 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
+	"io"
+	"net/url"
 	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/rawizhere/uncut-core/internal/config"
@@ -15,7 +19,8 @@ import (
 )
 
 type Store struct {
-	db *sql.DB
+	path string
+	db   *sql.DB
 }
 
 // migrations are schema steps keyed off PRAGMA user_version: entry i is version i+1, so versions stay contiguous.
@@ -52,11 +57,27 @@ DELETE FROM settings WHERE key = 'country';
 	`ALTER TABLE clients ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0`,
 	// v7 stores per-client egress overrides ("direct" bypasses node WARP egress; empty inherits).
 	`ALTER TABLE clients ADD COLUMN egress TEXT NOT NULL DEFAULT ''`,
+	`CREATE UNIQUE INDEX clients_name ON clients(name);
+    CREATE UNIQUE INDEX clients_token ON clients(sub_hash);
+    CREATE UNIQUE INDEX clients_awg_ip ON clients(json_extract(awg, '$.ip')) WHERE awg <> '' AND json_extract(awg, '$.ip') <> '';`,
 }
+
+func fileURI(path string) string { return (&url.URL{Scheme: "file", Path: path}).String() }
 
 // New opens the node database: WAL, 5s busy timeout, one pinned connection, 0600, migrated.
 func New(dbPath string) (*Store, error) {
-	db, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
+	dbPath, err := filepath.Abs(dbPath)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(dbPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := errors.Join(f.Chmod(0600), f.Close()); err != nil {
+		return nil, err
+	}
+	db, err := sql.Open("sqlite", fileURI(dbPath)+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)")
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite db: %w", err)
 	}
@@ -66,42 +87,50 @@ func New(dbPath string) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("ping sqlite db: %w", err)
 	}
-	if err := os.Chmod(dbPath, 0o600); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		_ = db.Close()
-		return nil, fmt.Errorf("restrict db permissions: %w", err)
-	}
 	if err := migrate(db); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("migrate %s: %w", dbPath, err)
 	}
-	return &Store{db: db}, nil
+	return &Store{db: db, path: dbPath}, nil
 }
 
-// migrate applies every step past user_version, one transaction per step.
+func immediate(ctx context.Context, db *sql.DB, fn func(*sql.Conn) error) error {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+	if err = fn(conn); err != nil {
+		return err
+	}
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	return err
+}
+
 func migrate(db *sql.DB) error {
-	var current int
-	if err := db.QueryRow("PRAGMA user_version").Scan(&current); err != nil {
-		return fmt.Errorf("read user_version: %w", err)
-	}
-	for v := current + 1; v <= len(migrations); v++ {
-		tx, err := db.Begin()
-		if err != nil {
-			return fmt.Errorf("migration v%d: begin: %w", v, err)
+	ctx := context.Background()
+	return immediate(ctx, db, func(conn *sql.Conn) error {
+		var current int
+		if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
+			return err
 		}
-		_, err = tx.Exec(migrations[v-1])
-		if err == nil {
-			// PRAGMA user_version = N cannot take a bound parameter.
-			_, err = tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", v))
+		if current < 0 || current > len(migrations) {
+			return fmt.Errorf("unsupported schema version %d", current)
 		}
-		if err == nil {
-			err = tx.Commit()
+		for v := current + 1; v <= len(migrations); v++ {
+			if _, err := conn.ExecContext(ctx, migrations[v-1]); err != nil {
+				return fmt.Errorf("migration v%d: %w", v, err)
+			}
+			if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", v)); err != nil {
+				return err
+			}
 		}
-		if err != nil {
-			_ = tx.Rollback()
-			return fmt.Errorf("migration v%d: %w", v, err)
-		}
-	}
-	return nil
+		return nil
+	})
 }
 
 func (s *Store) Close() error {
@@ -110,32 +139,119 @@ func (s *Store) Close() error {
 
 // Backup writes a consistent snapshot to path, WAL included; a plain file copy would miss the pages still in the -wal.
 func (s *Store) Backup(path string) error {
-	_, err := s.db.Exec("VACUUM INTO ?", path)
-	return err
+	dir, err := os.MkdirTemp(filepath.Dir(path), ".backup-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	tmp := filepath.Join(dir, "snapshot.db")
+	if _, err = s.db.Exec("VACUUM INTO ?", tmp); err != nil {
+		return err
+	}
+	if err = os.Chmod(tmp, 0600); err != nil {
+		return err
+	}
+	// A hard link publishes the snapshot without overwriting an existing backup.
+	return os.Link(tmp, path)
 }
 
-// Restore replaces settings and clients with a backup's rows in one transaction; swapping the file under open connections would let the stale -wal win.
-func (s *Store) Restore(path string) error {
-	data, err := os.ReadFile(path)
+func inspectBackup(path string) error {
+	src, err := sql.Open("sqlite", fileURI(path)+"?mode=ro")
 	if err != nil {
-		return fmt.Errorf("read backup: %w", err)
+		return err
 	}
-	// A scratch copy: opening it migrates an older backup to the current schema without touching the original.
-	tmp := path + ".restore"
-	defer func() {
-		for _, suffix := range []string{"", "-wal", "-shm"} {
-			_ = os.Remove(tmp + suffix)
+	defer func() { _ = src.Close() }()
+	var version, tables int
+	if err = src.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version < 1 || version > len(migrations) {
+		return fmt.Errorf("unsupported backup schema version %d", version)
+	}
+	if err = src.QueryRow("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('settings','clients')").Scan(&tables); err != nil {
+		return err
+	}
+	if tables != 2 {
+		return errors.New("backup lacks settings or clients")
+	}
+	return nil
+}
+
+var tokenPattern = regexp.MustCompile("^[0-9a-f]{32}$")
+
+func validateBackup(staged *Store) error {
+	values, clients, err := staged.Snapshot(context.Background())
+	if err != nil {
+		return err
+	}
+	for _, key := range []string{config.KeyDomain, config.KeyTransport, config.KeyRealityPrivateKey, config.KeyRealityPublicKey} {
+		if strings.TrimSpace(values[key]) == "" {
+			return fmt.Errorf("backup lacks %s", key)
 		}
-	}()
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return fmt.Errorf("stage backup: %w", err)
+	}
+	settings, err := config.ParseSettings(values, "warn")
+	if err != nil {
+		return err
+	}
+	if err = settings.Transport.Validate(); err != nil {
+		return err
+	}
+	if !strings.Contains(settings.Transport.Sub, "{hash}") {
+		return errors.New("invalid subscription path")
+	}
+	for _, c := range clients {
+		if strings.TrimSpace(c.Name) == "" || c.UUID == "" || !tokenPattern.MatchString(c.SubHash) || c.ProtocolsExplicit && len(c.Protocols) == 0 {
+			return errors.New("invalid client record in backup")
+		}
+		if _, err = config.CleanProtocols(c.Protocols); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func stageBackup(path, tmp string) error {
+	src, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return errors.New("expected a nonempty backup file")
+	}
+	dst, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(dst, src)
+	if err = errors.Join(err, dst.Close()); err != nil {
+		return err
+	}
+	if err = inspectBackup(tmp); err != nil {
+		return err
 	}
 	staged, err := New(tmp)
 	if err != nil {
-		return fmt.Errorf("open backup: %w", err)
+		return err
 	}
-	_ = staged.Close()
+	return errors.Join(validateBackup(staged), staged.Close())
+}
 
+// Restore validates a private copy before replacing live rows.
+func (s *Store) Restore(path string) error {
+	dir, err := os.MkdirTemp(filepath.Dir(s.path), ".restore-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	tmp := filepath.Join(dir, "snapshot.db")
+	if err = stageBackup(path, tmp); err != nil {
+		return fmt.Errorf("stage backup: %w", err)
+	}
 	ctx := context.Background()
 	// ATTACH is per connection: pin one for the attach, the transaction and the detach.
 	conn, err := s.db.Conn(ctx)
@@ -208,10 +324,17 @@ func scanClient(row interface{ Scan(...any) error }) (config.Client, error) {
 		return c, err
 	}
 	if protosJSON != "" {
-		_ = json.Unmarshal([]byte(protosJSON), &c.Protocols)
+		if err := json.Unmarshal([]byte(protosJSON), &c.Protocols); err != nil {
+			return c, fmt.Errorf("decode client Protocols: %w", err)
+		}
 	}
 	if awgJSON != "" {
-		_ = json.Unmarshal([]byte(awgJSON), &c.AWG)
+		if err := json.Unmarshal([]byte(awgJSON), &c.AWG); err != nil {
+			return c, fmt.Errorf("decode client AWG: %w", err)
+		}
+	}
+	if c.ProtocolsExplicit && len(c.Protocols) == 0 {
+		return c, errors.New("empty explicit protocol list")
 	}
 	if c.Protocols == nil {
 		c.Protocols = []string{}
@@ -293,7 +416,71 @@ func (s *Store) GetClientByUUID(uuid string) (*config.Client, error) {
 	return &c, nil
 }
 
-func (s *Store) AddClient(client config.Client) error {
+func (s *Store) CountClients(ctx context.Context) (int, error) {
+	var count int
+	err := s.db.QueryRowContext(ctx, "SELECT count(*) FROM clients").Scan(&count)
+	return count, err
+}
+
+func (s *Store) GetClientByName(ctx context.Context, name string) (*config.Client, error) {
+	c, err := scanClient(s.db.QueryRowContext(ctx, `SELECT `+clientColumns+` FROM clients WHERE name=?`, name))
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+const insertClient = `INSERT INTO clients (` + clientColumns + `) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+const updateClient = `UPDATE clients SET name=?2,password=?3,sub_hash=?4,protocols=?5,protocols_explicit=?6,awg=?7,disabled=?8,egress=?9,created_at=?10 WHERE uuid=?1`
+
+func (s *Store) AddClient(c config.Client) error {
+	return writeClient(context.Background(), s.db, insertClient+`
+		ON CONFLICT(uuid) DO UPDATE SET
+			name = excluded.name,
+			password = excluded.password,
+			sub_hash = excluded.sub_hash,
+			protocols = excluded.protocols,
+			protocols_explicit = excluded.protocols_explicit,
+			awg = excluded.awg,
+			disabled = excluded.disabled,
+			egress = excluded.egress,
+			created_at = excluded.created_at`, c)
+}
+
+func (s *Store) InsertClient(ctx context.Context, c config.Client) error {
+	return writeClient(ctx, s.db, insertClient, c)
+}
+func (s *Store) UpdateClient(ctx context.Context, c config.Client) error {
+	return writeClient(ctx, s.db, updateClient, c)
+}
+
+func (s *Store) MutateClient(ctx context.Context, uuid string, mutate func(*config.Client) error) (*config.Client, error) {
+	var c config.Client
+	err := immediate(ctx, s.db, func(conn *sql.Conn) error {
+		var err error
+		c, err = scanClient(conn.QueryRowContext(ctx, `SELECT `+clientColumns+` FROM clients WHERE uuid=?`, uuid))
+		if err != nil {
+			return err
+		}
+		if err = mutate(&c); err != nil {
+			return err
+		}
+		if c.UUID != uuid {
+			return errors.New("cannot change client UUID")
+		}
+		return writeClient(ctx, conn, updateClient, c)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+type executor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func writeClient(ctx context.Context, db executor, query string, client config.Client) error {
 	if client.CreatedAt.IsZero() {
 		client.CreatedAt = time.Now().UTC()
 	}
@@ -310,20 +497,14 @@ func (s *Store) AddClient(client config.Client) error {
 		return fmt.Errorf("marshal client awg: %w", err)
 	}
 
-	query := `INSERT INTO clients (` + clientColumns + `)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(uuid) DO UPDATE SET
-			name = excluded.name,
-			password = excluded.password,
-			sub_hash = excluded.sub_hash,
-			protocols = excluded.protocols,
-			protocols_explicit = excluded.protocols_explicit,
-			awg = excluded.awg,
-			disabled = excluded.disabled,
-			egress = excluded.egress,
-			created_at = excluded.created_at`
-
-	_, err = s.db.Exec(query, client.UUID, client.Name, client.Password, client.SubHash, string(protosBytes), client.ProtocolsExplicit, string(awgBytes), client.Disabled, client.Egress, client.CreatedAt.Format(time.RFC3339))
+	result, err := db.ExecContext(ctx, query, client.UUID, client.Name, client.Password, client.SubHash, string(protosBytes), client.ProtocolsExplicit, string(awgBytes), client.Disabled, client.Egress, client.CreatedAt.Format(time.RFC3339))
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return sql.ErrNoRows
+	}
 	return err
 }
 

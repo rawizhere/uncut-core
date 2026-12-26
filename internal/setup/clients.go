@@ -1,6 +1,7 @@
 package setup
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -31,10 +32,6 @@ func ValidateClientName(name string) error {
 	return nil
 }
 
-func GenerateUUID() string {
-	return uuid.NewString()
-}
-
 // RandomHex returns n random bytes as lowercase hex for passwords, tokens, and node secrets.
 func RandomHex(n int) string {
 	b := make([]byte, n)
@@ -44,6 +41,7 @@ func RandomHex(n int) string {
 
 // AddClient creates a client with fresh credentials and an allocated AmneziaWG peer address.
 func AddClient(store *db.Store, name string, protocols []string) (*config.Client, error) {
+	name = strings.TrimSpace(name)
 	if err := ValidateClientName(name); err != nil {
 		return nil, err
 	}
@@ -76,7 +74,7 @@ func AddClient(store *db.Store, name string, protocols []string) (*config.Client
 		return nil, err
 	}
 
-	clientUUID := GenerateUUID()
+	clientUUID := uuid.NewString()
 	client := config.Client{
 		UUID:              clientUUID,
 		Name:              name,
@@ -88,11 +86,11 @@ func AddClient(store *db.Store, name string, protocols []string) (*config.Client
 		AWG:               &config.ClientAWG{PrivKey: awgPriv, PubKey: awgPub, PSK: RandomAWGSecret(), IP: awgIP},
 	}
 
-	if err := store.AddClient(client); err != nil {
+	if err := store.InsertClient(context.Background(), client); err != nil {
 		return nil, fmt.Errorf("save client: %w", err)
 	}
 
-	slog.Info("Client created", "name", name, "uuid", clientUUID)
+	slog.Info("Client created", "name", name)
 	return &client, nil
 }
 

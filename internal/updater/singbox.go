@@ -4,20 +4,24 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"time"
 )
 
-type GitHubRelease struct {
+type gitHubRelease struct {
 	TagName string `json:"tag_name"`
 }
 
@@ -48,7 +52,7 @@ func GetAvailableVersionsFromURL(ctx context.Context, client *http.Client, relea
 		return nil, fmt.Errorf("github api returned status %d", resp.StatusCode)
 	}
 
-	var releases []GitHubRelease
+	var releases []gitHubRelease
 	if err := json.NewDecoder(resp.Body).Decode(&releases); err != nil {
 		return nil, err
 	}
@@ -76,13 +80,40 @@ func SingBoxBin(installDir string) string {
 // It reports true when an existing volume binary was removed.
 func ResetToImage(installDir string) (bool, error) {
 	volume := filepath.Join(installDir, "bin", "sing-box")
+	if _, err := os.Lstat(volume); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	_ = os.Remove(volume + ".bak")
+	if err := os.Link(volume, volume+".bak"); err != nil {
+		return false, err
+	}
 	if err := os.Remove(volume); err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("remove volume sing-box binary: %w", err)
+		_ = os.Remove(volume + ".bak")
+		return false, err
 	}
 	return true, nil
+}
+
+// FinishSwitch keeps the previous executable until the daemon confirms activation.
+func FinishSwitch(installDir string, commit bool) error {
+	target := filepath.Join(installDir, "bin", "sing-box")
+	bak := target + ".bak"
+	if _, err := os.Stat(target + ".new"); err == nil {
+		if !commit {
+			if err = os.Remove(target); err != nil {
+				return err
+			}
+		}
+		return os.Remove(target + ".new")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if commit {
+		return os.Remove(bak)
+	}
+	return os.Rename(bak, target)
 }
 
 // CurrentVersion reports the installed sing-box artifact version ("1.13.18-…") by asking the resolved binary itself; empty when absent or unreadable.
@@ -96,7 +127,9 @@ func ImageVersion() string {
 }
 
 func versionOf(bin string) string {
-	out, err := exec.Command(bin, "version").CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "version").CombinedOutput()
 	if err != nil {
 		return ""
 	}
@@ -104,95 +137,150 @@ func versionOf(bin string) string {
 	return strings.TrimSpace(strings.TrimPrefix(line, "sing-box version"))
 }
 
-func InstallSingboxVersion(ctx context.Context, version string, targetPath string) error {
-	tag := version
-	if !strings.HasPrefix(tag, "v") {
-		tag = "v" + tag
+const maxBinary = 256 << 20
+
+var releaseVersion = regexp.MustCompile(`^[0-9]+[.][0-9]+[.][0-9]+([-+][A-Za-z0-9]+([.-][A-Za-z0-9]+)*)?$`)
+
+func releaseDigest(ctx context.Context, client *http.Client, tag, asset string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/shtorm-7/sing-box-extended/releases/tags/"+tag, nil)
+	if err != nil {
+		return "", err
 	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("release metadata: %s", resp.Status)
+	}
+	var release struct {
+		Assets []struct{ Name, Digest string }
+	}
+	if err = json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&release); err != nil {
+		return "", err
+	}
+	for _, a := range release.Assets {
+		if a.Name == asset && strings.HasPrefix(a.Digest, "sha256:") {
+			return a.Digest, nil
+		}
+	}
+	return "", errors.New("release has no SHA-256 digest for this asset")
+}
 
-	arch := runtime.GOARCH
-	downloadURL := fmt.Sprintf("https://github.com/shtorm-7/sing-box-extended/releases/download/%s/sing-box-%s-linux-%s.tar.gz", tag, strings.TrimPrefix(tag, "v"), arch)
-	slog.Info("Downloading sing-box binary", "version", version, "url", downloadURL)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
+func extractBinary(archive io.Reader, dst io.Writer) error {
+	gz, err := gzip.NewReader(archive)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "uncut-core-updater")
-
-	client := &http.Client{Timeout: 60 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("download error: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("download failed with status %d", resp.StatusCode)
-	}
-
-	gzReader, err := gzip.NewReader(resp.Body)
-	if err != nil {
-		return fmt.Errorf("gzip error: %w", err)
-	}
-	defer func() { _ = gzReader.Close() }()
-
-	tarReader := tar.NewReader(gzReader)
-	var foundBinary bool
-	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
-		return fmt.Errorf("create target dir: %w", err)
-	}
-	tmpTarget := targetPath + ".tmp"
-
+	defer func() { _ = gz.Close() }()
+	tr := tar.NewReader(io.LimitReader(gz, 2*maxBinary))
 	for {
-		header, err := tarReader.Next()
-		if err == io.EOF {
-			break
+		h, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return errors.New("sing-box not found in archive")
 		}
 		if err != nil {
-			return fmt.Errorf("tar error: %w", err)
+			return err
 		}
-
-		if strings.HasSuffix(header.Name, "/sing-box") || header.Name == "sing-box" {
-			outFile, err := os.OpenFile(tmpTarget, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-			if err != nil {
-				return fmt.Errorf("create tmp binary: %w", err)
-			}
-
-			if _, err := io.Copy(outFile, tarReader); err != nil {
-				_ = outFile.Close()
-				return fmt.Errorf("write binary: %w", err)
-			}
-			_ = outFile.Close()
-			foundBinary = true
-			break
+		if path.Base(h.Name) != "sing-box" {
+			continue
 		}
-	}
-
-	if !foundBinary {
-		_ = os.Remove(tmpTarget)
-		return fmt.Errorf("sing-box binary not found in archive")
-	}
-
-	testCmd := exec.CommandContext(ctx, tmpTarget, "version")
-	if err := testCmd.Run(); err != nil {
-		_ = os.Remove(tmpTarget)
-		return fmt.Errorf("verify downloaded binary: %w", err)
-	}
-
-	bakTarget := targetPath + ".bak"
-	if _, err := os.Stat(targetPath); err == nil {
-		_ = os.Rename(targetPath, bakTarget)
-	}
-
-	if err := os.Rename(tmpTarget, targetPath); err != nil {
-		if _, bakErr := os.Stat(bakTarget); bakErr == nil {
-			_ = os.Rename(bakTarget, targetPath)
+		if !filepath.IsLocal(h.Name) || strings.Contains(h.Name, "..") || h.Typeflag != tar.TypeReg || h.Size < 1 || h.Size > maxBinary {
+			return errors.New("invalid sing-box archive member")
 		}
-		return fmt.Errorf("replace binary: %w", err)
+		n, err := io.Copy(dst, io.LimitReader(tr, maxBinary+1))
+		if err != nil {
+			return err
+		}
+		if n != h.Size || n > maxBinary {
+			return errors.New("invalid sing-box binary length")
+		}
+		return nil
 	}
+}
 
-	_ = os.Remove(bakTarget)
-	slog.Info("Sing-Box binary updated successfully", "version", version, "path", targetPath)
+func verifyVersion(output, version string) error {
+	line, _, _ := strings.Cut(output, "\n")
+	if strings.TrimSpace(line) != "sing-box version "+version {
+		return errors.New("downloaded sing-box version does not match release")
+	}
+	return nil
+}
+
+func InstallSingboxVersion(ctx context.Context, version, targetPath string) error {
+	version = strings.TrimPrefix(version, "v")
+	if !releaseVersion.MatchString(version) || len(version) > 128 {
+		return errors.New("invalid sing-box version")
+	}
+	tag := "v" + version
+	asset := "sing-box-" + version + "-linux-" + runtime.GOARCH + ".tar.gz"
+	client := &http.Client{Timeout: 60 * time.Second}
+	digest, err := releaseDigest(ctx, client, tag, asset)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://github.com/shtorm-7/sing-box-extended/releases/download/"+tag+"/"+asset, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("download: %s", resp.Status)
+	}
+	dir := filepath.Dir(targetPath)
+	if err = os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".sing-box-*")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	hash := sha256.New()
+	body := io.TeeReader(io.LimitReader(resp.Body, maxBinary+1), hash)
+	err = extractBinary(body, f)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if _, err = io.Copy(io.Discard, body); err != nil {
+		return err
+	}
+	if fmt.Sprintf("sha256:%x", hash.Sum(nil)) != digest {
+		return errors.New("sing-box archive digest mismatch")
+	}
+	if err = os.Chmod(tmp, 0755); err != nil {
+		return err
+	}
+	verifyCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(verifyCtx, tmp, "version").Output()
+	if err != nil {
+		return err
+	}
+	if err = verifyVersion(string(out), version); err != nil {
+		return err
+	}
+	backup := targetPath + ".bak"
+	_ = os.Remove(backup)
+	_ = os.Remove(targetPath + ".new")
+	if err = os.Link(targetPath, backup); errors.Is(err, os.ErrNotExist) {
+		backup = targetPath + ".new"
+		if err = os.Link(tmp, backup); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, targetPath); err != nil {
+		_ = os.Remove(backup)
+		return err
+	}
+	slog.Info("Installed sing-box", "version", version)
 	return nil
 }
