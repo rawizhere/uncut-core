@@ -10,6 +10,9 @@ services:
     image: ${UNCUT_IMAGE:-ghcr.io/rawizhere/uncut-core:latest}
     container_name: uncut-node
     restart: unless-stopped
+    stop_grace_period: 30s
+    security_opt:
+      - no-new-privileges:true
     network_mode: host
     env_file:
       - .env

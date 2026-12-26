@@ -1,6 +1,5 @@
 #!/bin/sh
-# Uncut Core node bootstrap: one command deploys the whole node. curl -fsSL https://raw.githubusercontent.com/rawizhere/uncut-core/main/deployments/install.sh \ | sh -s -- --domain node-eu-1.example.com --email admin@example.com Flags: --domain FQDN        required: the node's public domain (DNS A record must point here) --email ADDR         required: ACME account email --tag TAG            optional: label tail on client links (default: de) --tz ZONE            optional: timezone (default: Europe/Moscow) --ref GITREF         optional: branch/tag to fetch (default: main) --image IMAGE        optional: pull a prebuilt image instead of building --dir DIR            optional: install root (default: /opt/uncut) --upstream LINK      optional, repeatable: cascade entry, send client traffic through these hy2:// or vless:// links, preferred first --egress warp        optional: exit client traffic through Cloudflare WARP
-
+# Uncut Core node bootstrap: deploys docker, host rules, and the uncut-node container.
 set -eu
 
 DIR=/opt/uncut
@@ -21,17 +20,17 @@ usage() {
 
 while [ $# -gt 0 ]; do
 	case "$1" in
-	--domain) DOMAIN=$2; shift 2 ;;
-	--email) EMAIL=$2; shift 2 ;;
-	--bandwidth) BANDWIDTH=$2; shift 2 ;;
-	--tag) TAG=$2; shift 2 ;;
-	--tz) TZ=$2; shift 2 ;;
-	--ref) REF=$2; shift 2 ;;
-	--image) IMAGE=$2; shift 2 ;;
-	--dir) DIR=$2; shift 2 ;;
-	--upstream) UPSTREAMS="$UPSTREAMS
+	--domain) [ $# -ge 2 ] || usage; DOMAIN=$2; shift 2 ;;
+	--email) [ $# -ge 2 ] || usage; EMAIL=$2; shift 2 ;;
+	--bandwidth) [ $# -ge 2 ] || usage; BANDWIDTH=$2; shift 2 ;;
+	--tag) [ $# -ge 2 ] || usage; TAG=$2; shift 2 ;;
+	--tz) [ $# -ge 2 ] || usage; TZ=$2; shift 2 ;;
+	--ref) [ $# -ge 2 ] || usage; REF=$2; shift 2 ;;
+	--image) [ $# -ge 2 ] || usage; IMAGE=$2; shift 2 ;;
+	--dir) [ $# -ge 2 ] || usage; DIR=$2; shift 2 ;;
+	--upstream) [ $# -ge 2 ] || usage; UPSTREAMS="$UPSTREAMS
 $2"; shift 2 ;;
-	--egress) EGRESS=$2; shift 2 ;;
+	--egress) [ $# -ge 2 ] || usage; EGRESS=$2; shift 2 ;;
 	--help) usage ;;
 	*) usage ;;
 	esac
