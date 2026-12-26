@@ -2,7 +2,6 @@ package system
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,64 +16,75 @@ type SpeedtestResult struct {
 	TestedAt     time.Time
 }
 
-func RunSpeedtest(ctx context.Context) (*SpeedtestResult, error) {
-	client := &http.Client{
-		Timeout: 45 * time.Second,
-	}
+type zeroReader struct{}
 
-	endpoint := "https://speed.cloudflare.com"
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func RunSpeedtest(ctx context.Context) (*SpeedtestResult, error) {
+	client := &http.Client{Timeout: 45 * time.Second}
+	return runSpeedtest(ctx, client, "https://speed.cloudflare.com", 50*1024*1024, 25*1024*1024)
+}
+
+func runSpeedtest(ctx context.Context, client *http.Client, endpoint string, dlBytes, ulBytes int64) (*SpeedtestResult, error) {
 	res := &SpeedtestResult{
 		TestEndpoint: "Cloudflare Edge Anycast",
 		TestedAt:     time.Now(),
 	}
 
-	// Latency measurement averaged across probes
 	var totalLatency time.Duration
-	probes := 3
-	for i := 0; i < probes; i++ {
+	succeeded := 0
+	for range 3 {
 		start := time.Now()
 		reqPing, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/__down?bytes=0", nil)
-		if err == nil {
-			if resp, err := client.Do(reqPing); err == nil {
-				_ = resp.Body.Close()
-				totalLatency += time.Since(start)
-			}
+		if err != nil {
+			continue
+		}
+		resp, err := client.Do(reqPing)
+		if err != nil {
+			continue
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			totalLatency += time.Since(start)
+			succeeded++
 		}
 	}
-	if probes > 0 {
-		res.LatencyMS = float64(totalLatency.Microseconds()) / float64(probes*1000)
+	if succeeded > 0 {
+		res.LatencyMS = float64(totalLatency.Microseconds()) / float64(succeeded*1000)
 	}
 
-	// Download test
-	dlBytes := int64(50 * 1024 * 1024)
 	reqDL, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("%s/__down?bytes=%d", endpoint, dlBytes), nil)
 	if err != nil {
 		return nil, fmt.Errorf("create download request: %w", err)
 	}
-
 	startDL := time.Now()
 	respDL, err := client.Do(reqDL)
 	if err != nil {
 		return nil, fmt.Errorf("download test failed: %w", err)
 	}
-
+	if respDL.StatusCode != http.StatusOK {
+		_ = respDL.Body.Close()
+		return nil, fmt.Errorf("download test returned HTTP %d", respDL.StatusCode)
+	}
 	buf := make([]byte, 64*1024)
 	readBytes, err := io.CopyBuffer(io.Discard, respDL.Body, buf)
 	_ = respDL.Body.Close()
 	if err != nil {
 		return nil, fmt.Errorf("read download stream: %w", err)
 	}
-	dlDuration := time.Since(startDL).Seconds()
-	if dlDuration > 0 {
+	if dlDuration := time.Since(startDL).Seconds(); dlDuration > 0 {
 		res.DownloadMbps = (float64(readBytes*8) / 1e6) / dlDuration
 	}
 
-	// Upload test
-	ulBytes := int64(25 * 1024 * 1024)
-	reqUL, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/__up", io.LimitReader(rand.Reader, ulBytes))
+	reqUL, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint+"/__up", io.LimitReader(zeroReader{}, ulBytes))
 	if err != nil {
 		return nil, fmt.Errorf("create upload request: %w", err)
 	}
+	reqUL.ContentLength = ulBytes
 	reqUL.Header.Set("Content-Type", "application/octet-stream")
 
 	startUL := time.Now()
@@ -82,9 +92,12 @@ func RunSpeedtest(ctx context.Context) (*SpeedtestResult, error) {
 	if err != nil {
 		return nil, fmt.Errorf("upload test failed: %w", err)
 	}
+	_, _ = io.Copy(io.Discard, respUL.Body)
 	_ = respUL.Body.Close()
-	ulDuration := time.Since(startUL).Seconds()
-	if ulDuration > 0 {
+	if respUL.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("upload test returned HTTP %d", respUL.StatusCode)
+	}
+	if ulDuration := time.Since(startUL).Seconds(); ulDuration > 0 {
 		res.UploadMbps = (float64(ulBytes*8) / 1e6) / ulDuration
 	}
 

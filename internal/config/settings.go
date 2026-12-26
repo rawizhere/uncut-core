@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/rawizhere/uncut-core/internal/transport"
 )
 
 // Persisted SQLite setting keys.
@@ -111,16 +113,25 @@ func ParseSettings(values map[string]string, logLevel string) (Settings, error) 
 		AmneziaWGHeaderKey:   values[KeyAWGHeaderKey],
 		LogLevel:             cmp.Or(strings.TrimSpace(logLevel), "warn"),
 	}
-	if raw := values[KeyAWGObfs]; raw != "" {
+	if raw := strings.TrimSpace(values[KeyAWGObfs]); raw != "" {
 		var obfs AWGObfs
-		if err := json.Unmarshal([]byte(raw), &obfs); err == nil {
-			settings.AmneziaWGObfs = &obfs
+		if err := json.Unmarshal([]byte(raw), &obfs); err != nil {
+			return Settings{}, fmt.Errorf("parse %s: %w", KeyAWGObfs, err)
 		}
+		settings.AmneziaWGObfs = &obfs
 	}
-	if p, err := strconv.Atoi(values[KeyAWGPort]); err == nil {
+	if raw := strings.TrimSpace(values[KeyAWGPort]); raw != "" {
+		p, err := strconv.Atoi(raw)
+		if err != nil {
+			return Settings{}, fmt.Errorf("parse %s: %w", KeyAWGPort, err)
+		}
 		settings.AWGPort = p
 	}
-	if p, err := strconv.Atoi(values[KeyTLSPort]); err == nil {
+	if raw := strings.TrimSpace(values[KeyTLSPort]); raw != "" {
+		p, err := strconv.Atoi(raw)
+		if err != nil {
+			return Settings{}, fmt.Errorf("parse %s: %w", KeyTLSPort, err)
+		}
 		settings.TLSPort = p
 	}
 
@@ -174,16 +185,26 @@ func ValidateObfsPassword(password string) error {
 	return nil
 }
 
-// ValidateSNIPair ensures the MTProto FakeTLS domain does not collide with the node domain or Reality SNI.
+// ValidateHostname checks that host is a strict multi-label DNS hostname safe for configs.
+func ValidateHostname(host string) error {
+	return transport.ValidateHostname(host)
+}
+
+// ValidateSNIPair ensures Reality SNI and MTProto FakeTLS domain do not collide with nodeDomain or each other.
 func ValidateSNIPair(nodeDomain, realitySNI, mtprotoTLSDomain string) error {
+	nd := strings.ToLower(strings.TrimSpace(nodeDomain))
+	rs := strings.ToLower(strings.TrimSpace(realitySNI))
 	mt := strings.ToLower(strings.TrimSpace(mtprotoTLSDomain))
+	if rs != "" && nd != "" && rs == nd {
+		return fmt.Errorf("reality SNI must not equal the node domain %q", nodeDomain)
+	}
 	if mt == "" {
 		return nil
 	}
-	if nd := strings.ToLower(strings.TrimSpace(nodeDomain)); nd != "" && mt == nd {
+	if nd != "" && mt == nd {
 		return fmt.Errorf("tls domain must not equal the node domain %q", nodeDomain)
 	}
-	if rs := strings.ToLower(strings.TrimSpace(realitySNI)); rs != "" && mt == rs {
+	if rs != "" && mt == rs {
 		return fmt.Errorf("mtproto tls domain %q collides with reality SNI: one SNI can hold only one map key", mtprotoTLSDomain)
 	}
 	return nil

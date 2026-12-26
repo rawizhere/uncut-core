@@ -16,8 +16,57 @@ const HashToken = "{hash}"
 // SubHashPattern matches the subscription token: 16 random bytes, so 32 hex digits.
 const SubHashPattern = "[a-f0-9]{32}"
 
-// unsafeCharsRe: the reality SNI travels verbatim into nginx and sing-box.
-var unsafeCharsRe = regexp.MustCompile(`[\s;$"'\\]`)
+// IsValidSubHash reports whether token is a 32-character lowercase hex string.
+func IsValidSubHash(token string) bool {
+	if len(token) != 32 {
+		return false
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateHostname checks that host is a strict multi-label DNS hostname safe for nginx and sing-box.
+func ValidateHostname(host string) error {
+	if host == "" || len(host) > 253 {
+		return fmt.Errorf("invalid hostname %q", host)
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return fmt.Errorf("hostname %q must be a fully qualified domain name", host)
+	}
+	for _, label := range labels {
+		if len(label) == 0 || len(label) > 63 {
+			return fmt.Errorf("invalid hostname %q", host)
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return fmt.Errorf("invalid hostname %q", host)
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			valid := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-'
+			if !valid {
+				return fmt.Errorf("hostname %q contains forbidden character %q", host, c)
+			}
+		}
+	}
+	tld := labels[len(labels)-1]
+	allDigits := true
+	for i := 0; i < len(tld); i++ {
+		if tld[i] < '0' || tld[i] > '9' {
+			allDigits = false
+			break
+		}
+	}
+	if allDigits {
+		return fmt.Errorf("hostname %q cannot end with a numeric label", host)
+	}
+	return nil
+}
 
 // Transport is the node's stored transport: concrete strings, not templates.
 type Transport struct {
@@ -73,10 +122,12 @@ func (t *Transport) Rev() string {
 	return hex.EncodeToString(sum[:])[:8]
 }
 
-// Validate checks the one transport fact an operator can type: the reality SNI.
+// Validate checks the operator-supplied reality SNI hostname.
 func (t *Transport) Validate() error {
-	if t != nil && t.RealityServerName != "" && unsafeCharsRe.MatchString(t.RealityServerName) {
-		return fmt.Errorf("realityServerName: %q contains forbidden characters", t.RealityServerName)
+	if t != nil && t.RealityServerName != "" {
+		if err := ValidateHostname(t.RealityServerName); err != nil {
+			return fmt.Errorf("realityServerName: %w", err)
+		}
 	}
 	return nil
 }
