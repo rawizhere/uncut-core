@@ -3,9 +3,13 @@ package nodeops
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/netip"
 	"time"
 
 	"github.com/rawizhere/uncut-core/internal/config"
@@ -39,6 +43,11 @@ func registerWARP(ctx context.Context) (config.WARPAccount, error) {
 	if resp.StatusCode != http.StatusOK {
 		return config.WARPAccount{}, fmt.Errorf("register warp: %s", resp.Status)
 	}
+	return parseWARPRegistration(resp.Body, priv)
+}
+
+// parseWARPRegistration rejects an answer sing-box could not load, before it is saved.
+func parseWARPRegistration(body io.Reader, priv string) (config.WARPAccount, error) {
 	var reg struct {
 		Config struct {
 			Peers []struct {
@@ -49,16 +58,24 @@ func registerWARP(ctx context.Context) (config.WARPAccount, error) {
 			} `json:"interface"`
 		} `json:"config"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&reg); err != nil {
+	if err := json.NewDecoder(io.LimitReader(body, 1<<20)).Decode(&reg); err != nil {
 		return config.WARPAccount{}, fmt.Errorf("decode warp registration: %w", err)
 	}
 	c := reg.Config
-	if len(c.Peers) == 0 || c.Interface.Addresses.V4 == "" || c.Interface.Addresses.V6 == "" {
-		return config.WARPAccount{}, fmt.Errorf("warp registration incomplete")
+	if len(c.Peers) == 0 {
+		return config.WARPAccount{}, errors.New("warp registration has no peer")
+	}
+	if key, err := base64.StdEncoding.DecodeString(c.Peers[0].PublicKey); err != nil || len(key) != 32 {
+		return config.WARPAccount{}, errors.New("warp registration has no valid peer public key")
+	}
+	v4, err4 := netip.ParseAddr(c.Interface.Addresses.V4)
+	v6, err6 := netip.ParseAddr(c.Interface.Addresses.V6)
+	if err4 != nil || err6 != nil || !v4.Is4() || !v6.Is6() {
+		return config.WARPAccount{}, errors.New("warp registration has invalid tunnel addresses")
 	}
 	return config.WARPAccount{
 		PrivateKey:    priv,
 		PeerPublicKey: c.Peers[0].PublicKey,
-		Address:       []string{c.Interface.Addresses.V4 + "/32", c.Interface.Addresses.V6 + "/128"},
+		Address:       []string{v4.String() + "/32", v6.String() + "/128"},
 	}, nil
 }

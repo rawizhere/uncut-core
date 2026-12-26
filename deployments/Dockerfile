@@ -19,6 +19,18 @@ RUN git clone https://github.com/TelegramMessenger/MTProxy.git /tmp/MTProxy \
     && mkdir -p /build \
     && cp objs/bin/mtproto-proxy /build/mtproto-proxy
 
+# Build tproxy-server in its own stage so uncut-core edits do not bust its cache.
+FROM golang:1.27-alpine AS tproxy-builder
+
+RUN apk add --no-cache git ca-certificates
+
+ARG TPROXY_SERVER_COMMIT=c8adb8b7c6b7fc46c12ae3acb68be9070c26a8e8
+RUN git clone https://github.com/telegramdesktop/tproxy-server.git /tmp/tproxy-server \
+    && cd /tmp/tproxy-server \
+    && git checkout "${TPROXY_SERVER_COMMIT}" \
+    && mkdir -p /build \
+    && CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -trimpath -o /build/tproxy-server ./cmd/tproxy-server
+
 # Go builder (pinned: a floating golang tag silently moves the toolchain)
 FROM golang:1.27-alpine AS go-builder
 
@@ -35,14 +47,6 @@ COPY . .
 RUN CGO_ENABLED=0 GOOS=linux \
     go build -ldflags="-s -w -X github.com/rawizhere/uncut-core/internal/config.Version=${VERSION}" \
     -trimpath -o raw ./cmd/uncut
-
-# Build tproxy-server. Pinned to a commit: the bridge protocol it speaks is
-# only defined by its source, and an unreviewed upstream change would break clients with no error anywhere.
-ARG TPROXY_SERVER_COMMIT=c8adb8b7c6b7fc46c12ae3acb68be9070c26a8e8
-RUN git clone https://github.com/telegramdesktop/tproxy-server.git /tmp/tproxy-server \
-    && cd /tmp/tproxy-server \
-    && git checkout "${TPROXY_SERVER_COMMIT}" \
-    && CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -trimpath -o /build/tproxy-server ./cmd/tproxy-server
 
 # Sing-Box Extended builder (pinned + local vless/service.go mux leak fix).
 # Keeping the patch in-image avoids silent OOM leaks on clean deploys and image upgrades;
@@ -83,6 +87,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     logrotate \
     cron \
     procps \
+    tini \
     && curl -fsSL https://nginx.org/keys/nginx_signing.key -o /etc/apt/keyrings/nginx.asc \
     && echo "deb [signed-by=/etc/apt/keyrings/nginx.asc] https://nginx.org/packages/mainline/debian bookworm nginx" > /etc/apt/sources.list.d/nginx.list \
     && apt-get update && apt-get install -y --no-install-recommends nginx \
@@ -93,8 +98,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN if [ -f /usr/lib/nginx/modules/ngx_stream_module.so ]; then \
         sed -i '1i load_module /usr/lib/nginx/modules/ngx_stream_module.so;' /etc/nginx/nginx.conf; \
     fi \
-    && sed -i '/^worker_processes/a worker_rlimit_nofile 8192;' /etc/nginx/nginx.conf \
-    && sed -i 's/worker_connections[[:space:]]*[0-9]\+;/worker_connections 4096;/' /etc/nginx/nginx.conf \
+    && sed -i '/^worker_processes/a worker_rlimit_nofile 32768;' /etc/nginx/nginx.conf \
+    && sed -i 's/worker_connections[[:space:]]*[0-9]\+;/worker_connections 16384;/' /etc/nginx/nginx.conf \
     && sed -i '/^http {/i include /etc/nginx/stream-conf.d/*.conf;\n' /etc/nginx/nginx.conf \
     && mkdir -p /etc/nginx/stream-conf.d
 
@@ -122,7 +127,7 @@ RUN ARCH=$(dpkg --print-architecture) \
 WORKDIR /app
 
 COPY --from=go-builder /build/raw /usr/local/bin/raw
-COPY --from=go-builder /build/tproxy-server /usr/local/bin/tproxy-server
+COPY --from=tproxy-builder /build/tproxy-server /usr/local/bin/tproxy-server
 COPY --from=singbox-builder /build/sing-box /usr/local/bin/sing-box
 COPY --from=mtproxy-builder /build/mtproto-proxy /usr/local/bin/mtproto-proxy
 COPY deployments/start.sh /app/start.sh
@@ -138,5 +143,5 @@ WORKDIR /app
 HEALTHCHECK --interval=15s --timeout=3s --start-period=60s --retries=3 \
   CMD curl -fsS --max-time 2 http://127.0.0.1:8088/healthz || exit 1
 
-ENTRYPOINT ["/app/start.sh"]
+ENTRYPOINT ["/usr/bin/tini", "--", "/app/start.sh"]
 CMD ["daemon"]

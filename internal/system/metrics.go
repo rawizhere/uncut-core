@@ -72,12 +72,7 @@ func GetHostMetrics(dataDir string) HostMetrics {
 			}
 		}
 		if totalKB > 0 {
-			var usedKB uint64
-			if availableKB > 0 {
-				usedKB = totalKB - availableKB
-			} else {
-				usedKB = totalKB - freeKB - buffersKB - cachedKB
-			}
+			usedKB := calcMemUsedKB(totalKB, freeKB, availableKB, buffersKB, cachedKB)
 			m.MemoryTotalMB = totalKB / 1024
 			m.MemoryUsedMB = usedKB / 1024
 			m.MemoryPercent = float64(usedKB) / float64(totalKB) * 100
@@ -143,4 +138,18 @@ func getCPUPercent() float64 {
 	idleDelta := float64(idle2 - idle1)
 	totalDelta := float64(total2 - total1)
 	return (1.0 - (idleDelta / totalDelta)) * 100.0
+}
+
+func calcMemUsedKB(totalKB, freeKB, availableKB, buffersKB, cachedKB uint64) uint64 {
+	if availableKB > 0 {
+		if availableKB >= totalKB {
+			return 0
+		}
+		return totalKB - availableKB
+	}
+	reclaimable := freeKB + buffersKB + cachedKB
+	if reclaimable >= totalKB {
+		return 0
+	}
+	return totalKB - reclaimable
 }

@@ -14,7 +14,6 @@ import (
 	"strings"
 
 	"github.com/rawizhere/uncut-core/internal/config"
-	"github.com/rawizhere/uncut-core/internal/links"
 )
 
 // RenderOptions supplies external environment facts so sing-box config rendering stays pure.
@@ -30,7 +29,7 @@ func GenerateConfig(settings config.Settings, clients []config.Client, opts Rend
 	protos := config.ResolveProtocols(settings.Protocols)
 
 	for _, proto := range protos {
-		inbound, err := generateInbound(proto, settings, clients, installDir, opts.HasCert)
+		inbound, err := generateInbound(proto, settings, clients, protos, installDir, opts.HasCert)
 		if err != nil {
 			return nil, fmt.Errorf("generate inbound for %s: %w", proto, err)
 		}
@@ -58,6 +57,7 @@ func GenerateConfig(settings config.Settings, clients []config.Client, opts Rend
 		"outbounds": []map[string]any{{"type": "direct", "tag": "direct"}},
 	}
 	exit := "direct"
+	var route map[string]any
 	if settings.Upstream != "" {
 		ups, err := upstreamOutbounds(settings.Upstream)
 		if err != nil {
@@ -66,7 +66,7 @@ func GenerateConfig(settings config.Settings, clients []config.Client, opts Rend
 		// First outbound is sing-box's default route, so every inbound leaves through the upstream.
 		out["outbounds"] = append(ups, map[string]any{"type": "direct", "tag": "direct"})
 		exit = "upstream"
-		out["route"] = ruBypassRoute(exit, settings.TelegramRoute, settings.WebProxyCascaded(), opts.RuleSetPath)
+		route = ruBypassRoute(exit, settings.TelegramRoute, settings.WebProxyCascaded(), opts.RuleSetPath)
 		withRuleSets(out, installDir, exit)
 	}
 	var endpoints []map[string]any
@@ -80,24 +80,29 @@ func GenerateConfig(settings config.Settings, clients []config.Client, opts Rend
 	}
 	awg := slices.Contains(protos, string(config.ProtoAmneziaWG))
 	if awg {
-		endpoints = append(endpoints, amneziaWGEndpoint(settings, clients))
+		endpoints = append(endpoints, amneziaWGEndpoint(settings, clients, protos))
 	}
 	if len(endpoints) > 0 {
 		out["endpoints"] = endpoints
 	}
+	allowCascadedWebProxy := len(settings.WebProxyExtraSecrets) > 0
 	if exit == "warp" {
-		out["route"] = warpRoute(settings.TelegramRoute, clients, opts.RuleSetPath)
+		route = warpRoute(settings.TelegramRoute, allowCascadedWebProxy, clients, opts.RuleSetPath)
 		withRuleSets(out, installDir, exit)
 	}
 	if exit != "direct" {
 		out["inbounds"] = append(inbounds, map[string]any{
 			"type": "socks", "tag": "egress-probe", "listen": "127.0.0.1", "listen_port": config.Ports.EgressProbe,
 		})
-		route := out["route"].(map[string]any)
-		route["rules"] = append([]map[string]any{{"inbound": "egress-probe", "outbound": exit}}, route["rules"].([]map[string]any)...)
-	} else if settings.Upstream == "" && awg {
-		out["route"] = map[string]any{"rules": []map[string]string{{"inbound": "amneziawg-in", "outbound": exit}}}
+		prependRule(route, map[string]any{"inbound": "egress-probe", "outbound": exit})
+	} else {
+		out["dns"] = map[string]any{
+			"servers": []map[string]any{{"type": "local", "tag": "local"}},
+			"final":   "local",
+		}
+		route = directRoute(awg, allowCascadedWebProxy)
 	}
+	out["route"] = route
 
 	return json.MarshalIndent(out, "", "  ")
 }
@@ -134,13 +139,13 @@ func realityHandshake(sni, domain string) map[string]any {
 }
 
 // amneziaWGEndpoint renders the AmneziaWG tunnel as a wireguard endpoint whose peers are the clients with the protocol on.
-func amneziaWGEndpoint(settings config.Settings, clients []config.Client) map[string]any {
+func amneziaWGEndpoint(settings config.Settings, clients []config.Client, resolvedServer []string) map[string]any {
 	peers := make([]map[string]any, 0)
 	for _, c := range clients {
 		if c.UUID == "" || c.AWG == nil || c.AWG.PubKey == "" || c.AWG.IP == "" {
 			continue
 		}
-		if !slices.Contains(config.EffectiveProtocols(c, settings.Protocols), string(config.ProtoAmneziaWG)) {
+		if !slices.Contains(config.EffectiveProtocolsForServer(c, resolvedServer), string(config.ProtoAmneziaWG)) {
 			continue
 		}
 		peers = append(peers, map[string]any{
@@ -178,10 +183,10 @@ func amneziaWGEndpoint(settings config.Settings, clients []config.Client) map[st
 }
 
 // allowedUsers renders every client whose effective set holds proto, matching the rule subscription links follow.
-func allowedUsers(clients []config.Client, server []string, proto string, user func(config.Client) map[string]string) []map[string]string {
+func allowedUsers(clients []config.Client, resolvedServer []string, proto string, user func(config.Client) map[string]string) []map[string]string {
 	out := make([]map[string]string, 0)
 	for _, c := range clients {
-		if c.UUID != "" && slices.Contains(config.EffectiveProtocols(c, server), proto) {
+		if c.UUID != "" && slices.Contains(config.EffectiveProtocolsForServer(c, resolvedServer), proto) {
 			out = append(out, user(c))
 		}
 	}
@@ -201,7 +206,7 @@ func mtproxyInbound(settings config.Settings) map[string]any {
 		"listen_port": config.Ports.MTProtoTLS,
 		"users": []map[string]string{{
 			"name":   "default",
-			"secret": links.MTProtoFakeTLSSecret(settings.MTProtoRawSecret, settings.MTProtoTLSDomain),
+			"secret": config.MTProtoFakeTLSSecret(settings.MTProtoRawSecret, settings.MTProtoTLSDomain),
 		}},
 		// Probes without the secret are relayed to the mask domain's real 443.
 		"domain_fronting_port":     443,
@@ -211,11 +216,11 @@ func mtproxyInbound(settings config.Settings) map[string]any {
 	}
 }
 
-func generateInbound(proto string, settings config.Settings, clients []config.Client, installDir string, hasCert bool) (map[string]any, error) {
+func generateInbound(proto string, settings config.Settings, clients []config.Client, resolvedServer []string, installDir string, hasCert bool) (map[string]any, error) {
 
 	switch proto {
 	case string(config.ProtoVLESSWS):
-		users := allowedUsers(clients, settings.Protocols, proto, vlessUser)
+		users := allowedUsers(clients, resolvedServer, proto, vlessUser)
 		return map[string]any{
 			"type":        "vless",
 			"tag":         "vless-ws",
@@ -231,7 +236,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 		}, nil
 
 	case string(config.ProtoXHTTPStealth):
-		users := allowedUsers(clients, settings.Protocols, proto, vlessUser)
+		users := allowedUsers(clients, resolvedServer, proto, vlessUser)
 		return map[string]any{
 			"type":        "vless",
 			"tag":         "xhttp-stealth",
@@ -251,7 +256,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 		}, nil
 
 	case string(config.ProtoVLESSHTTPUpgrade):
-		users := allowedUsers(clients, settings.Protocols, proto, vlessUser)
+		users := allowedUsers(clients, resolvedServer, proto, vlessUser)
 		return map[string]any{
 			"type":        "vless",
 			"tag":         "vless-httpupgrade",
@@ -266,7 +271,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 		}, nil
 
 	case string(config.ProtoVLESSGRPC):
-		users := allowedUsers(clients, settings.Protocols, proto, vlessUser)
+		users := allowedUsers(clients, resolvedServer, proto, vlessUser)
 		return map[string]any{
 			"type":        "vless",
 			"tag":         "vless-grpc",
@@ -280,7 +285,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 		}, nil
 
 	case string(config.ProtoVLESSReality):
-		users := allowedUsers(clients, settings.Protocols, proto, func(c config.Client) map[string]string {
+		users := allowedUsers(clients, resolvedServer, proto, func(c config.Client) map[string]string {
 			return map[string]string{"name": c.Name, "uuid": c.UUID, "flow": "xtls-rprx-vision"}
 		})
 		// Client SNI = handshake target: nginx hands over the hello (ssl_preread).
@@ -316,7 +321,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 		if !hasCert {
 			return nil, nil
 		}
-		users := allowedUsers(clients, settings.Protocols, proto, func(c config.Client) map[string]string {
+		users := allowedUsers(clients, resolvedServer, proto, func(c config.Client) map[string]string {
 			return map[string]string{"name": c.Name, "password": cmp.Or(c.Password, c.UUID)}
 		})
 		certPath, keyPath := config.CertPaths(installDir, settings.Domain)
@@ -414,8 +419,13 @@ func vlessUpstream(u *url.URL) (map[string]any, error) {
 	utls := map[string]any{"enabled": true, "fingerprint": cmp.Or(q.Get("fp"), config.DefaultFingerprint)}
 	switch q.Get("security") {
 	case "reality":
-		out["tls"] = map[string]any{"enabled": true, "server_name": q.Get("sni"), "utls": utls,
-			"reality": map[string]any{"enabled": true, "public_key": q.Get("pbk"), "short_id": q.Get("sid")}}
+		sni := q.Get("sni")
+		pbk := q.Get("pbk")
+		if sni == "" || pbk == "" {
+			return nil, fmt.Errorf("upstream vless reality link needs sni and pbk")
+		}
+		out["tls"] = map[string]any{"enabled": true, "server_name": sni, "utls": utls,
+			"reality": map[string]any{"enabled": true, "public_key": pbk, "short_id": q.Get("sid")}}
 	case "tls":
 		out["tls"] = map[string]any{"enabled": true, "server_name": cmp.Or(q.Get("sni"), q.Get("host"), u.Hostname()), "utls": utls}
 	default:
@@ -428,8 +438,8 @@ func vlessUpstream(u *url.URL) (map[string]any, error) {
 			"type":            "xhttp",
 			"path":            q.Get("path"),
 			"host":            q.Get("host"),
-			"mode":            cmp.Or(q.Get("mode"), "packet-up"),
-			"x_padding_bytes": "137-943",
+			"mode":            cmp.Or(q.Get("mode"), config.XHTTPMode),
+			"x_padding_bytes": config.XHTTPPaddingBytes,
 		}
 		if rawExtra := q.Get("extra"); rawExtra != "" {
 			if decoded, err := base64.RawURLEncoding.DecodeString(rawExtra); err == nil {
@@ -482,6 +492,10 @@ func UpstreamLinks(setting string) []string {
 
 // upstreamOutbounds puts every upstream link behind one urltest group so dead or slow exits drop out within 2 minutes.
 func upstreamOutbounds(setting string) ([]map[string]any, error) {
+	rawLinks := UpstreamLinks(setting)
+	if len(rawLinks) == 0 {
+		return nil, fmt.Errorf("upstream has no valid links")
+	}
 	group := map[string]any{
 		"type":      "urltest",
 		"tag":       "upstream",
@@ -491,14 +505,16 @@ func upstreamOutbounds(setting string) ([]map[string]any, error) {
 	}
 	out := []map[string]any{group}
 	var tags []string
-	for i, link := range UpstreamLinks(setting) {
+	for i, link := range rawLinks {
 		up, err := UpstreamOutbound(link)
 		if err != nil {
 			return nil, err
 		}
-		up["tag"] = fmt.Sprintf("upstream-%d", i+1)
+		baseTag := fmt.Sprintf("upstream-%d", i+1)
+		up["tag"] = baseTag
 		members := []map[string]any{up}
-		domain := net.ParseIP(up["server"].(string)) == nil
+		server, _ := up["server"].(string)
+		domain := net.ParseIP(server) == nil
 		if domain && up["type"] == "vless" {
 			// TCP falls back across address families by itself, so one member covers both.
 			up["domain_resolver"] = map[string]any{"server": "local"}
@@ -506,13 +522,15 @@ func upstreamOutbounds(setting string) ([]map[string]any, error) {
 			members = nil
 			for _, fam := range []string{"6", "4"} {
 				m := maps.Clone(up)
-				m["tag"] = up["tag"].(string) + "-v" + fam
+				m["tag"] = baseTag + "-v" + fam
 				m["domain_resolver"] = map[string]any{"server": "local", "strategy": "ipv" + fam + "_only"}
 				members = append(members, m)
 			}
 		}
 		for _, m := range members {
-			tags = append(tags, m["tag"].(string))
+			if tag, ok := m["tag"].(string); ok {
+				tags = append(tags, tag)
+			}
 		}
 		out = append(out, members...)
 	}
@@ -523,9 +541,9 @@ func upstreamOutbounds(setting string) ([]map[string]any, error) {
 // RuleSetDir holds the copies of the rule sets baked into the image; the Dockerfile downloads them there.
 const RuleSetDir = "/usr/share/uncut/rules"
 
-func remoteRuleSet(tag, url string, rulePath func(string) string) map[string]any {
+func remoteRuleSet(tag, url, detour string, rulePath func(string) string) map[string]any {
 	rs := map[string]any{"type": "remote", "tag": tag, "format": "binary", "url": url,
-		"http_client": map[string]any{"detour": "direct"}, "update_interval": "24h"}
+		"http_client": map[string]any{"detour": cmp.Or(detour, "direct")}, "update_interval": "24h"}
 	if rulePath != nil {
 		if p := rulePath(tag); p != "" {
 			rs["initial_path"] = p
@@ -616,14 +634,45 @@ var ipCheckDomains = []string{
 	"seeip.org",
 }
 
-// warpRoute sends sites blocked in Russia out direct: they are foreign and report nothing to RKN, and some refuse WARP.
-// Everything else, torrents and IP-checkers included, leaves through WARP, so unknown hosts, IP-harvesting probes, and abuse complaints never see the node's own address.
-// Clients with Egress == "direct" bypass WARP entirely (matched by auth_user on VLESS/Hysteria2 and source_ip_cidr on AmneziaWG).
-// When telegramRoute is enabled, Telegram CIDRs/domains and cascaded webproxy traffic (127.0.0.1:2398) also bypass WARP.
-func warpRoute(telegramRoute bool, clients []config.Client, rulePath func(string) string) map[string]any {
-	rules := []map[string]any{
-		{"action": "sniff"},
+func prependRule(route map[string]any, rule map[string]any) {
+	existing, _ := route["rules"].([]map[string]any)
+	route["rules"] = append([]map[string]any{rule}, existing...)
+}
+
+func mtprotoBridgeDirectRule() map[string]any {
+	return map[string]any{"ip_cidr": []string{"127.0.0.1/32"}, "port": []int{config.Ports.MTProtoBridge}, "outbound": "direct"}
+}
+
+func directRoute(awg, allowCascadedWebProxy bool) map[string]any {
+	var rules []map[string]any
+	if allowCascadedWebProxy {
+		rules = append(rules, mtprotoBridgeDirectRule())
 	}
+	rules = append(rules,
+		map[string]any{"action": "resolve"},
+		map[string]any{"ip_is_private": true, "action": "reject"},
+	)
+	if awg {
+		rules = append(rules, map[string]any{"inbound": "amneziawg-in", "outbound": "direct"})
+	}
+	return map[string]any{
+		"default_domain_resolver": "local",
+		"rules":                   rules,
+		"final":                   "direct",
+	}
+}
+
+// warpRoute sends ru-blocked sites direct and routes remaining client traffic through WARP.
+func warpRoute(telegramRoute, allowCascadedWebProxy bool, clients []config.Client, rulePath func(string) string) map[string]any {
+	var rules []map[string]any
+	if allowCascadedWebProxy {
+		rules = append(rules, mtprotoBridgeDirectRule())
+	}
+	rules = append(rules,
+		map[string]any{"action": "resolve"},
+		map[string]any{"ip_is_private": true, "action": "reject"},
+		map[string]any{"action": "sniff"},
+	)
 	var directUsers, directAWGIPs []string
 	for _, c := range clients {
 		if c.Disabled || c.Egress != "direct" {
@@ -648,7 +697,6 @@ func warpRoute(telegramRoute bool, clients []config.Client, rulePath func(string
 	)
 	if telegramRoute {
 		rules = append(rules,
-			map[string]any{"ip_cidr": []string{"127.0.0.1/32"}, "port": []int{config.Ports.MTProtoBridge}, "outbound": "direct"},
 			map[string]any{"ip_cidr": telegramCIDRs, "outbound": "direct"},
 			map[string]any{"domain_suffix": telegramDomains, "outbound": "direct"},
 		)
@@ -656,21 +704,23 @@ func warpRoute(telegramRoute bool, clients []config.Client, rulePath func(string
 	rules = append(rules, map[string]any{"rule_set": "ru-blocked", "outbound": "direct"})
 	return map[string]any{
 		"default_domain_resolver": "doh",
-		"rule_set":                []map[string]any{remoteRuleSet("ru-blocked", ruBlockedURL, rulePath)},
+		"rule_set":                []map[string]any{remoteRuleSet("ru-blocked", ruBlockedURL, "direct", rulePath)},
 		"rules":                   rules,
 		"final":                   "warp",
 	}
 }
 
-// ruBypassRoute keeps a cascade entry node's Russian traffic local and sends blocked or foreign traffic upstream.
-// When telegramRoute is enabled, Telegram CIDRs/domains and cascaded webproxy traffic are pinned to upstream before RU rules.
+// ruBypassRoute keeps Russian traffic local and sends blocked or foreign traffic upstream.
 func ruBypassRoute(upstream string, telegramRoute, webproxyCascaded bool, rulePath func(string) string) map[string]any {
 	var rules []map[string]any
 	if webproxyCascaded {
-		// Bypass sniff for opaque MTProto streams from local tproxy-server.
+		// Bypass sniff and private-IP reject for opaque MTProto streams from local tproxy-server.
 		rules = append(rules, map[string]any{"inbound": "webproxy-cascade", "outbound": upstream})
 	}
-	rules = append(rules, map[string]any{"action": "sniff"})
+	rules = append(rules,
+		map[string]any{"ip_is_private": true, "action": "reject"},
+		map[string]any{"action": "sniff"},
+	)
 	if telegramRoute {
 		rules = append(rules,
 			map[string]any{"ip_cidr": telegramCIDRs, "outbound": upstream},
@@ -679,15 +729,17 @@ func ruBypassRoute(upstream string, telegramRoute, webproxyCascaded bool, rulePa
 	}
 	rules = append(rules,
 		map[string]any{"rule_set": "ru-blocked", "outbound": upstream},
+		map[string]any{"action": "resolve"},
+		map[string]any{"ip_is_private": true, "action": "reject"},
 		map[string]any{"domain_suffix": []string{"ru", "xn--p1ai", "su"}, "outbound": "direct"},
 		map[string]any{"rule_set": []string{"ru-only", "geoip-ru"}, "outbound": "direct"},
 	)
 	return map[string]any{
 		"default_domain_resolver": "doh",
 		"rule_set": []map[string]any{
-			remoteRuleSet("ru-blocked", ruBlockedURL, rulePath),
-			remoteRuleSet("ru-only", "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-only.srs", rulePath),
-			remoteRuleSet("geoip-ru", "https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/sing-box/rule-set-geoip/geoip-ru.srs", rulePath),
+			remoteRuleSet("ru-blocked", ruBlockedURL, upstream, rulePath),
+			remoteRuleSet("ru-only", "https://github.com/ushan0v/forkop-lists/releases/latest/download/ru-only.srs", upstream, rulePath),
+			remoteRuleSet("geoip-ru", "https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/sing-box/rule-set-geoip/geoip-ru.srs", upstream, rulePath),
 		},
 		"rules": rules,
 		// Explicit: the AWG endpoint also counts as an outbound, so the default route is not guaranteed.

@@ -2,6 +2,7 @@ package nodeops
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -45,16 +46,14 @@ func (n *Node) RotateSub(ctx context.Context, name string) (*ClientView, error) 
 }
 
 func (n *Node) findClient(name string) (*config.Client, error) {
-	clients, err := n.store.GetClients()
-	if err != nil {
-		return nil, err
+	client, err := n.store.GetClientByName(context.Background(), name)
+	if errors.Is(err, sql.ErrNoRows) {
+		client, err = n.store.GetClientByUUID(name)
 	}
-	for i := range clients {
-		if clients[i].Name == name || clients[i].UUID == name {
-			return &clients[i], nil
-		}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("client not found: %s", name)
 	}
-	return nil, fmt.Errorf("client not found: %s", name)
+	return client, err
 }
 
 func (n *Node) mutateClient(ctx context.Context, name, logMsg string, mutate func(*config.Client) error) (*ClientView, error) {
@@ -66,13 +65,11 @@ func (n *Node) mutateClient(ctx context.Context, name, logMsg string, mutate fun
 	if err != nil {
 		return nil, err
 	}
-	if err := mutate(client); err != nil {
-		return nil, err
-	}
-	if err := n.store.AddClient(*client); err != nil {
+	client, err = n.store.MutateClient(ctx, client.UUID, mutate)
+	if err != nil {
 		return nil, fmt.Errorf("update client: %w", err)
 	}
-	slog.Info(logMsg, "name", client.Name, "uuid", client.UUID)
+	slog.Info(logMsg, "name", client.Name)
 	if err := n.reloader.Reload(ctx); err != nil {
 		return nil, fmt.Errorf("rebuild configs: %w", err)
 	}
@@ -175,7 +172,7 @@ func (n *Node) DeleteClient(ctx context.Context, name string) error {
 	if err := n.store.DeleteClient(client.UUID); err != nil {
 		return fmt.Errorf("delete client: %w", err)
 	}
-	slog.Info("Client deleted", "name", client.Name, "uuid", client.UUID)
+	slog.Info("Client deleted", "name", client.Name)
 	return n.reloader.Reload(ctx)
 }
 

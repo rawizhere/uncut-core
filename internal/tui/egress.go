@@ -6,15 +6,19 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/huh"
+	"github.com/rawizhere/uncut-core/internal/singbox"
 )
 
 // manageEgress sets how client traffic leaves: direct, through other nodes (cascade entry) or through Cloudflare WARP.
 func (m *Menu) manageEgress(ctx context.Context) {
-	s := m.current()
+	s, ok := m.settings()
+	if !ok {
+		return
+	}
 	state := "direct"
 	switch {
 	case s.Upstream != "":
-		state = fmt.Sprintf("cascade through %d upstream link(s)", len(strings.Split(s.Upstream, "\n")))
+		state = fmt.Sprintf("cascade through %d upstream link(s)", len(singbox.UpstreamLinks(s.Upstream)))
 	case s.Egress != "":
 		state = "Cloudflare WARP, sites blocked in Russia direct"
 	}

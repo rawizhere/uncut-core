@@ -40,8 +40,12 @@ func Files(opts RenderOptions) (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	serverBody, err := GenerateServerConfig(opts)
+	if err != nil {
+		return nil, err
+	}
 	return map[string][]byte{
-		filepath.Join(confDir, "uncut.conf"):           []byte(GenerateServerConfig(opts)),
+		filepath.Join(confDir, "uncut.conf"):           []byte(serverBody),
 		filepath.Join(streamDir, StreamFileName):       []byte(streamBody),
 		filepath.Join(confDir, "00-uncut-limits.conf"): fmt.Appendf(nil, "limit_req_zone $binary_remote_addr zone=%s:10m rate=%s;\n", subsZoneName, subsRate),
 	}, nil
@@ -106,7 +110,7 @@ stream {
 	return body, nil
 }
 
-func GenerateServerConfig(opts RenderOptions) string {
+func GenerateServerConfig(opts RenderOptions) (string, error) {
 	s := opts.Settings
 	active := make(map[string]bool, len(s.Protocols))
 	for _, p := range config.ResolveProtocols(s.Protocols) {
@@ -137,9 +141,9 @@ func GenerateServerConfig(opts RenderOptions) string {
 		TelegramPort: config.DefaultTelegramProxyPort,
 		Ports:        config.Ports,
 	}); err != nil {
-		panic(fmt.Errorf("render server template: %w", err))
+		return "", fmt.Errorf("render server template: %w", err)
 	}
-	return sb.String()
+	return sb.String(), nil
 }
 
 // serverTemplate renders the whole server config: the 80/8442 head always; the 443 server, with a location per active protocol, only once the certificate files exist.
@@ -191,7 +195,15 @@ server {
     server_tokens off;
     access_log off;
     error_log {{.LogDir}}/error.log warn;
-    return 301 https://$host$request_uri;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root {{.WebRoot}};
+        allow all;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
 }
 
 server {
@@ -264,7 +276,7 @@ server {
     ssl_prefer_server_ciphers off;
     ssl_session_cache shared:SSL:10m;
     ssl_session_timeout 1h;
-    ssl_session_tickets on;
+    ssl_session_tickets off;
     # No OCSP stapling: Let's Encrypt shut its OCSP responders down in 2025.
 
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
@@ -336,7 +348,7 @@ server {
         proxy_request_buffering off;
         tcp_nodelay on;
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
+        proxy_set_header Connection $connection_upgrade;
         proxy_read_timeout 300s;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -351,7 +363,7 @@ server {
         proxy_request_buffering off;
         tcp_nodelay on;
         proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection "upgrade";
+        proxy_set_header Connection $connection_upgrade;
         proxy_read_timeout 1h;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -392,9 +404,11 @@ server {
     }
 
     location = / {
-        # proxy_set_header at location level only; bridge if-block inherits them: Host pins tproxy, X-Forwarded-For stays single-address.
+        proxy_intercept_errors on;
         proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_set_header Connection "";
         if ($arg_bridge != "") {
             # The query carries the bridge capability; a log line would leak it.

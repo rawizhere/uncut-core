@@ -14,6 +14,8 @@ import (
 	"github.com/rawizhere/uncut-core/internal/transport"
 )
 
+func token(i int) string { return fmt.Sprintf("%032x", i) }
+
 func fixture(t testing.TB, n int) (Snapshot, Options, rendered) {
 	t.Helper()
 	root := t.TempDir()
@@ -28,7 +30,7 @@ func fixture(t testing.TB, n int) (Snapshot, Options, rendered) {
 	}
 	for i := range n {
 		name := fmt.Sprintf("client%d", i)
-		snap.Clients = append(snap.Clients, config.Client{Name: name, SubHash: name, UUID: name})
+		snap.Clients = append(snap.Clients, config.Client{Name: name, SubHash: token(i), UUID: name})
 	}
 	ok := func() error { return nil }
 	plan := rendered{
@@ -45,7 +47,7 @@ func TestRollback(t *testing.T) {
 			snap, opts, p := fixture(t, 1)
 			sb := filepath.Join(opts.DataDir, "sb")
 			old := filepath.Join(opts.SubsDir, "old")
-			sub := filepath.Join(opts.SubsDir, "client0")
+			sub := filepath.Join(opts.SubsDir, token(0))
 			for _, path := range []string{sb, old} {
 				if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
 					t.Fatal(err)
@@ -115,7 +117,7 @@ func TestReapply(t *testing.T) {
 	if !got.Nginx || !got.SingBox {
 		t.Fatal(got)
 	}
-	path := filepath.Join(opts.SubsDir, "client0")
+	path := filepath.Join(opts.SubsDir, token(0))
 	before, err := os.Stat(path)
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +179,7 @@ func TestSnapshotDuringApply(t *testing.T) {
 		if !changes.SingBox || !changes.Nginx {
 			t.Fatal("missing TLS reload")
 		}
-		return store.AddClient(config.Client{Name: "late", UUID: "later", SubHash: "late"})
+		return store.AddClient(config.Client{Name: "late", UUID: "later", SubHash: token(7)})
 	}
 	if err := p.commit(read(), opts, activate, nil); err != nil {
 		t.Fatal(err)
@@ -185,7 +187,7 @@ func TestSnapshotDuringApply(t *testing.T) {
 	if snap := read(); snap.Applied() || len(snap.Clients) != 1 {
 		t.Fatal("later change must be pending")
 	}
-	if _, err := os.Stat(filepath.Join(opts.SubsDir, "late")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(opts.SubsDir, token(7))); !os.IsNotExist(err) {
 		t.Fatal("mixed snapshots")
 	}
 }
@@ -198,7 +200,7 @@ func TestPublishCreatesSubsDir(t *testing.T) {
 	if err := p.commit(snap, opts, func(config.Settings, Changes) error { return nil }, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(missing, "client0")); err != nil {
+	if _, err := os.Stat(filepath.Join(missing, token(0))); err != nil {
 		t.Fatalf("expected subscription file in created SubsDir: %v", err)
 	}
 }
@@ -232,7 +234,7 @@ func TestRebuildAllEndToEnd(t *testing.T) {
 	if err := SaveTransport(store, transport.Generate()); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.AddClient(config.Client{UUID: "u1", Name: "alice", SubHash: "subalice"}); err != nil {
+	if err := store.AddClient(config.Client{UUID: "u1", Name: "alice", SubHash: token(1)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -280,7 +282,7 @@ func TestRebuildAllEndToEnd(t *testing.T) {
 		filepath.Join(opts.NginxStreamConfDir, "uncut-stream.conf"),
 		filepath.Join(opts.InstallDir, "tproxy", "config.json"),
 		CorefilePath(opts.InstallDir),
-		filepath.Join(opts.SubsDir, "subalice"),
+		filepath.Join(opts.SubsDir, token(1)),
 		filepath.Join(opts.DataDir, "applied.rev"),
 	} {
 		if _, err := os.Stat(want); err != nil {
@@ -290,6 +292,64 @@ func TestRebuildAllEndToEnd(t *testing.T) {
 	snap, err := ReadSnapshot(t.Context(), store, opts)
 	if err != nil || !snap.Applied() {
 		t.Fatalf("expected snapshot applied after RebuildAll: applied=%v err=%v", snap.Applied(), err)
+	}
+
+	// Disabling the bridge and DoH drops their rendered files.
+	if err := store.SetSettings(map[string]string{config.KeyWebProxyDisabled: "true", config.KeyDoHDisabled: "true"}); err != nil {
+		t.Fatal(err)
+	}
+	// The second pass has nothing left to remove and must still succeed.
+	for range 2 {
+		if err := RebuildAll(t.Context(), store, opts, Changes{}, func(config.Settings, Changes) error { return nil }, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, gone := range []string{filepath.Join(opts.InstallDir, "tproxy", "config.json"), filepath.Join(opts.InstallDir, "tproxy", "profiles.json"), CorefilePath(opts.InstallDir)} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Errorf("stale file %s: %v", gone, err)
+		}
+	}
+}
+
+func TestStaleRollback(t *testing.T) {
+	snap, opts, p := fixture(t, 0)
+	stale := filepath.Join(opts.DataDir, "stale")
+	if err := os.WriteFile(stale, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(opts.DataDir, "applied.rev"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p.stale = []string{stale}
+	if err := p.commit(snap, opts, func(config.Settings, Changes) error { return nil }, nil); err == nil {
+		t.Fatal("expected a revision write error")
+	}
+	if data, err := os.ReadFile(stale); err != nil || string(data) != "old" {
+		t.Fatalf("stale file not restored: %q %v", data, err)
+	}
+}
+
+func TestPublishRejectsBadTokens(t *testing.T) {
+	for _, bad := range []string{"", ".", "../escape", "short", strings.Repeat("A", 32), strings.Repeat("a", 33)} {
+		snap, opts, _ := fixture(t, 1)
+		snap.Clients[0].SubHash = bad
+		var j journal
+		if err := j.publish(opts.SubsDir, snap.Settings, snap.Clients); err == nil || len(j) != 0 {
+			t.Errorf("token %q: err=%v writes=%d", bad, err, len(j))
+		}
+	}
+}
+
+func TestCertPending(t *testing.T) {
+	for _, tc := range []struct {
+		applied string
+		cert    bool
+		want    bool
+	}{{"", true, false}, {"new x", true, false}, {"old x", true, true}, {"old x", false, false}} {
+		snap := Snapshot{revision: []byte("new y"), applied: []byte(tc.applied), HasCert: tc.cert}
+		if got := snap.CertPending(); got != tc.want {
+			t.Errorf("%+v: got %t", tc, got)
+		}
 	}
 }
 

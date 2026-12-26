@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
+	"syscall"
 
 	"github.com/rawizhere/uncut-core/internal/config"
 	"github.com/rawizhere/uncut-core/internal/links"
+	"github.com/rawizhere/uncut-core/internal/transport"
 )
 
 type savedFile struct {
@@ -16,20 +20,29 @@ type savedFile struct {
 	data    []byte
 	mode    os.FileMode
 	existed bool
+	// derived files are rebuilt from SQLite, so they skip fsync.
+	derived bool
+}
+
+func (f savedFile) write(data []byte, mode os.FileMode) error {
+	if f.derived {
+		return config.WriteFileAtomicNoSync(f.path, data, mode)
+	}
+	return config.WriteFileAtomic(f.path, data, mode)
 }
 
 type journal []savedFile
 
 func (j *journal) replace(path string, data []byte, mode os.FileMode) error {
-	return j.update(path, data, mode, false)
+	return j.update(savedFile{path: path}, data, mode, false)
 }
 
 func (j *journal) remove(path string) error {
-	return j.update(path, nil, 0, true)
+	return j.update(savedFile{path: path}, nil, 0, true)
 }
 
-func (j *journal) update(path string, data []byte, mode os.FileMode, del bool) error {
-	old := savedFile{path: path}
+func (j *journal) update(old savedFile, data []byte, mode os.FileMode, del bool) error {
+	path := old.path
 	info, err := os.Lstat(path)
 	switch {
 	case err == nil:
@@ -47,12 +60,14 @@ func (j *journal) update(path string, data []byte, mode os.FileMode, del bool) e
 		}
 	case !errors.Is(err, os.ErrNotExist):
 		return err
+	case del:
+		return nil
 	}
 	if del {
 		err = os.Remove(path)
 	} else {
 		if err = os.MkdirAll(filepath.Dir(path), 0o755); err == nil {
-			err = config.WriteFileAtomic(path, data, mode)
+			err = old.write(data, mode)
 		}
 	}
 	if err != nil {
@@ -78,7 +93,7 @@ func (j journal) rollback() error {
 		f := j[i]
 		var err error
 		if f.existed {
-			err = config.WriteFileAtomic(f.path, f.data, f.mode)
+			err = f.write(f.data, f.mode)
 		} else {
 			err = os.Remove(f.path)
 		}
@@ -89,6 +104,27 @@ func (j journal) rollback() error {
 	return errors.Join(errs...)
 }
 
+// subsMode returns 0640 only when new files in dir belong to the nginx group; otherwise nginx workers need world read.
+func subsMode(dir string) os.FileMode {
+	group, err := user.LookupGroup("nginx")
+	if err != nil {
+		return 0o644
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return 0o644
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || strconv.FormatUint(uint64(st.Gid), 10) != group.Gid {
+		return 0o644
+	}
+	// Only a setgid directory passes its group on to the files the root daemon creates.
+	if info.Mode()&os.ModeSetgid == 0 {
+		return 0o644
+	}
+	return 0o640
+}
+
 func (j *journal) publish(subsDir string, s config.Settings, clients []config.Client) error {
 	if err := os.MkdirAll(subsDir, 0o755); err != nil {
 		return err
@@ -97,20 +133,21 @@ func (j *journal) publish(subsDir string, s config.Settings, clients []config.Cl
 	if err != nil {
 		return err
 	}
+	mode := subsMode(subsDir)
 	keep := make(map[string]bool, len(clients))
 	for _, c := range clients {
-		if !filepath.IsLocal(c.SubHash) || filepath.Base(c.SubHash) != c.SubHash || c.SubHash == "." || keep[c.SubHash] {
-			return errors.New("invalid or duplicate subscription name")
+		if !transport.IsValidSubHash(c.SubHash) || keep[c.SubHash] {
+			return fmt.Errorf("client %s has an invalid or duplicate subscription token", c.Name)
 		}
 		keep[c.SubHash] = true
 		data := []byte(links.GenerateSubscriptionPayload(c, s))
-		if err := j.replace(filepath.Join(subsDir, c.SubHash), data, 0644); err != nil {
+		if err := j.update(savedFile{path: filepath.Join(subsDir, c.SubHash), derived: true}, data, mode, false); err != nil {
 			return err
 		}
 	}
 	for _, e := range entries {
 		if !e.IsDir() && !keep[e.Name()] {
-			if err := j.remove(filepath.Join(subsDir, e.Name())); err != nil {
+			if err := j.update(savedFile{path: filepath.Join(subsDir, e.Name()), derived: true}, nil, 0, true); err != nil {
 				return err
 			}
 		}

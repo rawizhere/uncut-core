@@ -158,7 +158,7 @@ raw set-webproxy-secrets <hex>...             # allow entry nodes' webproxy secr
 raw set-upstream '<link>'...                  # cascade traffic through hy2:// or vless:// (--clear for direct)
 raw set-egress warp                           # exit traffic through Cloudflare WARP (--clear for direct)
 raw set-sni example.com --yes                 # set Reality SNI
-raw set-mtproto-tls --domain mask.com --yes   # set or clear MTProto FakeTLS mask
+raw set-mtproto-tls mask.com --yes            # set MTProto FakeTLS mask (--clear drops it)
 raw set-obfs <pass> --yes                     # set Hysteria2 salamander obfs (--clear drops it)
 raw set-hop-ports 30000:40000 --yes           # set Hysteria2 UDP hop range (--default resets)
 raw set-awg-port 51820 --yes                  # new AmneziaWG UDP port; issued wireguard:// links die

@@ -86,4 +86,61 @@ func TestGenerateConfigUpstream(t *testing.T) {
 	if cfg.Route["default_domain_resolver"] != "doh" {
 		t.Errorf("default_domain_resolver = %v, want doh", cfg.Route["default_domain_resolver"])
 	}
+	ruleSets, _ := cfg.Route["rule_set"].([]any)
+	for _, rs := range ruleSets {
+		m, _ := rs.(map[string]any)
+		hc, _ := m["http_client"].(map[string]any)
+		if hc["detour"] != "upstream" {
+			t.Errorf("rule_set %v detour = %v, want upstream", m["tag"], hc["detour"])
+		}
+	}
+}
+
+func TestDirectNodePrivateRejectAndCascadeValidation(t *testing.T) {
+	s := config.Settings{
+		Domain:    "node.example.com",
+		Transport: transport.Generate(),
+	}
+	raw, err := singbox.GenerateConfig(s, nil, singbox.RenderOptions{})
+	if err != nil {
+		t.Fatalf("GenerateConfig direct: %v", err)
+	}
+	var cfg struct {
+		DNS   map[string]any `json:"dns"`
+		Route struct {
+			DefaultDomainResolver string           `json:"default_domain_resolver"`
+			Rules                 []map[string]any `json:"rules"`
+			Final                 string           `json:"final"`
+		} `json:"route"`
+	}
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if cfg.Route.DefaultDomainResolver != "local" || cfg.Route.Final != "direct" || cfg.DNS == nil {
+		t.Fatalf("unexpected direct dns/route: dns=%v resolver=%q final=%q", cfg.DNS, cfg.Route.DefaultDomainResolver, cfg.Route.Final)
+	}
+	resolveIdx, rejectIdx := -1, -1
+	for i, r := range cfg.Route.Rules {
+		if r["action"] == "resolve" && resolveIdx < 0 {
+			resolveIdx = i
+		}
+		if r["ip_is_private"] == true && r["action"] == "reject" && rejectIdx < 0 {
+			rejectIdx = i
+		}
+	}
+	if resolveIdx < 0 || rejectIdx <= resolveIdx {
+		t.Fatalf("expected resolve (%d) before ip_is_private reject (%d)", resolveIdx, rejectIdx)
+	}
+
+	s.Upstream = "   \n\t  "
+	if _, err := singbox.GenerateConfig(s, nil, singbox.RenderOptions{}); err == nil {
+		t.Fatal("expected error for whitespace-only upstream")
+	}
+
+	if _, err := singbox.UpstreamOutbound("vless://u-1@exit.example.com:443?security=reality&sni=www.samsung.com"); err == nil {
+		t.Fatal("expected error for vless reality missing pbk")
+	}
+	if _, err := singbox.UpstreamOutbound("vless://u-1@exit.example.com:443?security=reality&pbk=abc"); err == nil {
+		t.Fatal("expected error for vless reality missing sni")
+	}
 }

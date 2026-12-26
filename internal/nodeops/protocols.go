@@ -74,12 +74,12 @@ func (n *Node) SetAmneziaWGPort(ctx context.Context, port int) error {
 	if err != nil {
 		return err
 	}
-	value := ""
+	value, effective := "", config.DefaultAmneziaWGPort
 	if port != 0 {
-		if err := config.ValidateAWGPortForHop(port, settings.Hysteria2HopPorts); err != nil {
-			return err
-		}
-		value = strconv.Itoa(port)
+		value, effective = strconv.Itoa(port), port
+	}
+	if err := config.ValidateAWGPortForHop(effective, settings.Hysteria2HopPorts); err != nil {
+		return err
 	}
 	if err := n.store.SetSetting(config.KeyAWGPort, value); err != nil {
 		return fmt.Errorf("save awg port: %w", err)

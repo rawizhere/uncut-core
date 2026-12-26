@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 
@@ -24,7 +25,7 @@ func (m *Menu) showLogsMenu(ctx context.Context) {
 						huh.NewOption("2. Nginx Access Log", "nginx_access"),
 						huh.NewOption("3. Nginx Error Log", "nginx_error"),
 						huh.NewOption("4. Telegram Web Proxy Logs", "tg"),
-						huh.NewOption("5. Live Daemon Stream", "live"),
+						huh.NewOption("5. Live Nginx Access Log", "live"),
 						huh.NewOption("0. Back", "back"),
 					).
 					Value(&logChoice),
@@ -67,9 +68,12 @@ func printLogFileTail(path, fallback, title string) {
 }
 
 func (m *Menu) streamLiveLogs(ctx context.Context) {
-	fmt.Println("\nStreaming live logs... (Press Ctrl+C to return to menu)")
+	fmt.Println("\nStreaming the nginx access log... (Press Ctrl+C to return to menu)")
 
-	cmd := exec.CommandContext(ctx, "tail", "-f", "-n", "20", filepath.Join(m.node.Options().LogDir, "access.log"))
+	// Ctrl+C ends only this screen; -F follows the file through logrotate.
+	ctx, stop := signal.NotifyContext(ctx, os.Interrupt)
+	defer stop()
+	cmd := exec.CommandContext(ctx, "tail", "-F", "-n", "20", filepath.Join(m.node.Options().LogDir, "access.log"))
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		fmt.Printf("Failed to open stream: %v\n\n", err)

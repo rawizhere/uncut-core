@@ -2,6 +2,9 @@ package nodeops
 
 import (
 	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -155,5 +158,88 @@ func TestNodeSettingsMutations(t *testing.T) {
 	}
 	if got, _ := store2.GetSetting(config.KeyProtocolsExplicit); got != "true" {
 		t.Fatalf("protocols_explicit = %q, want \"true\"", got)
+	}
+}
+
+func TestNodeRejectsBadInput(t *testing.T) {
+	ctx := t.Context()
+	node, store, rel := newTestNode(t)
+	for _, ip := range []string{"::1", "203.0.113", "0.0.0.0", "203.0.113.010"} {
+		if _, err := node.SyncIP(ctx, ip); err == nil {
+			t.Errorf("SyncIP accepted %q", ip)
+		}
+	}
+	for _, domain := range []string{"", "bad domain", "a;b.example.com", "../x"} {
+		if err := node.ChangeDomain(ctx, domain); err == nil {
+			t.Errorf("ChangeDomain accepted %q", domain)
+		}
+	}
+
+	// Resetting a port must not land the default inside the other range.
+	if err := store.SetSetting(config.KeyHysteria2HopPorts, "45000:46000"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetSetting(config.KeyAWGPort, "51820"); err != nil {
+		t.Fatal(err)
+	}
+	if err := node.SetAmneziaWGPort(ctx, 0); err == nil {
+		t.Error("AWG reset accepted an overlap with the hop range")
+	}
+	if len(rel.reloads) != 0 {
+		t.Fatalf("rejected input caused reloads: %v", rel.reloads)
+	}
+}
+
+func TestRotatePathsKeepsInheritedSNI(t *testing.T) {
+	node, _, _ := newTestNode(t)
+	if _, err := node.RotatePaths(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	s, err := node.LoadSettings()
+	if err != nil || s.Transport.RealityServerName != "" {
+		t.Fatalf("stored SNI %q, err=%v", s.Transport.RealityServerName, err)
+	}
+}
+
+func TestResetSingboxRollback(t *testing.T) {
+	node, _, rel := newTestNode(t)
+	bin := filepath.Join(node.opts.InstallDir, "bin", "sing-box")
+	if err := os.MkdirAll(filepath.Dir(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bin, []byte("old"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rel.err = errors.New("no start")
+	if removed, err := node.ResetSingbox(t.Context()); err == nil || removed {
+		t.Fatalf("removed=%t err=%v", removed, err)
+	}
+	if data, err := os.ReadFile(bin); err != nil || string(data) != "old" || len(rel.reloads) != 2 {
+		t.Fatalf("data=%q reloads=%v err=%v", data, rel.reloads, err)
+	}
+	rel.err = nil
+	if removed, err := node.ResetSingbox(t.Context()); err != nil || !removed {
+		t.Fatalf("removed=%t err=%v", removed, err)
+	}
+	if _, err := os.Stat(bin); !os.IsNotExist(err) {
+		t.Fatal("override still present")
+	}
+}
+
+func TestParseWARPRegistration(t *testing.T) {
+	const key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+	body := func(peer, v4, v6 string) string {
+		return `{"config":{"client_id":"AAAA","peers":[{"public_key":"` + peer + `"}],"interface":{"addresses":{"v4":"` + v4 + `","v6":"` + v6 + `"}}}}`
+	}
+	if _, err := parseWARPRegistration(strings.NewReader(body(key, "172.16.0.2", "2606:4700::1")), "priv"); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{
+		`{}`, body("", "172.16.0.2", "2606:4700::1"), body("short", "172.16.0.2", "2606:4700::1"),
+		body(key, "", "2606:4700::1"), body(key, "172.16.0.2", "172.16.0.3"),
+	} {
+		if _, err := parseWARPRegistration(strings.NewReader(bad), "priv"); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
 	}
 }

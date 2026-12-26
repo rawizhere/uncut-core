@@ -20,6 +20,7 @@ import (
 	"github.com/rawizhere/uncut-core/internal/links"
 	"github.com/rawizhere/uncut-core/internal/setup"
 	"github.com/rawizhere/uncut-core/internal/tproxy"
+	"github.com/rawizhere/uncut-core/internal/transport"
 )
 
 // Check is one doctor probe result; Fix is empty when Pass.
@@ -79,6 +80,7 @@ func (n *Node) doctorWithEnv(ctx context.Context, env doctorEnv) []Check {
 	}
 
 	settings := snap.Settings
+	udp := env.udpPorts()
 	checks := []Check{env.checkDaemon(ctx), env.runCheckConfigs(ctx, n.opts)}
 	revision := Check{Name: "revision", Pass: snap.Applied(), Detail: "SQLite and TLS files match the last applied revision"}
 	if !revision.Pass {
@@ -87,9 +89,9 @@ func (n *Node) doctorWithEnv(ctx context.Context, env doctorEnv) []Check {
 	}
 	checks = append(checks, revision)
 	checks = append(checks, env.checkDNS(ctx, settings)...)
-	checks = append(checks, env.checkPorts(settings)...)
+	checks = append(checks, env.checkPorts(settings, udp)...)
 	checks = append(checks, checkCertificate(settings, n.opts))
-	checks = append(checks, env.checkTransports(settings)...)
+	checks = append(checks, env.checkTransports(settings, udp)...)
 	checks = append(checks, env.runCheckBridge(ctx, settings))
 	checks = append(checks, env.checkEgress(ctx, settings))
 	checks = append(checks, checkSubscriptions(snap, n.opts.SubsDir))
@@ -147,16 +149,18 @@ func (e doctorEnv) checkDNS(ctx context.Context, settings config.Settings) []Che
 	domain := settings.Domain
 	checks := []Check{}
 	if v6, err := e.lookupIP(ctx, "ip6", domain); err == nil && len(v6) > 0 {
-		c := Check{Name: "dns aaaa", Detail: domain + " -> " + v6[0].String()}
+		c := Check{Name: "dns aaaa", Pass: true, Detail: domain + " -> " + joinIPs(v6)}
 		addrs, _ := e.interfaceAddrs()
-		for _, a := range addrs {
-			if n, ok := a.(*net.IPNet); ok && n.IP.Equal(v6[0]) {
-				c.Pass = true
-			}
-		}
-		if !c.Pass {
-			c.Detail += " is not an address of this host"
-			c.Fix = "point the AAAA record at this host's global IPv6 or remove it"
+		foreign := slices.DeleteFunc(slices.Clone(v6), func(ip net.IP) bool {
+			return slices.ContainsFunc(addrs, func(a net.Addr) bool {
+				n, ok := a.(*net.IPNet)
+				return ok && n.IP.Equal(ip)
+			})
+		})
+		if len(foreign) > 0 {
+			c.Pass = false
+			c.Detail += "; not on this host: " + joinIPs(foreign)
+			c.Fix = "point every AAAA record at this host's global IPv6 or remove it"
 		}
 		checks = append(checks, c)
 	}
@@ -164,22 +168,29 @@ func (e doctorEnv) checkDNS(ctx context.Context, settings config.Settings) []Che
 	if err != nil {
 		return append(checks, Check{Name: "dns", Detail: domain + ": " + err.Error(), Fix: "check the A record and this host's resolver"})
 	}
-	resolved := ""
-	if len(ips) > 0 {
-		resolved = ips[0].String()
+	if len(ips) == 0 {
+		return append(checks, Check{Name: "dns", Detail: domain + " has no A records", Fix: "add an A record for this host"})
 	}
-	if settings.IP != "" && resolved != "" && settings.IP != resolved {
-		return append(checks, Check{Name: "dns", Detail: fmt.Sprintf("%s resolves to %s, pinned IP is %s", domain, resolved, settings.IP),
-			Fix: "update the A record or re-run: raw sync-ip"})
-	}
-	detail := domain + " -> " + resolved
+	detail := domain + " -> " + joinIPs(ips)
 	if settings.IP == "" {
-		detail += " (no pinned IP to compare)"
+		return append(checks, Check{Name: "dns", Pass: true, Detail: detail + " (no pinned IP to compare)"})
+	}
+	if slices.ContainsFunc(ips, func(ip net.IP) bool { return ip.String() != settings.IP }) {
+		return append(checks, Check{Name: "dns", Detail: detail + ", pinned IP is " + settings.IP,
+			Fix: "keep only this host's A record or re-run: raw sync-ip"})
 	}
 	return append(checks, Check{Name: "dns", Pass: true, Detail: detail})
 }
 
-func (e doctorEnv) checkPorts(settings config.Settings) []Check {
+func joinIPs(ips []net.IP) string {
+	out := make([]string, len(ips))
+	for i, ip := range ips {
+		out[i] = ip.String()
+	}
+	return strings.Join(out, ", ")
+}
+
+func (e doctorEnv) checkPorts(settings config.Settings, udp map[int]bool) []Check {
 	ports := []struct {
 		name string
 		port string
@@ -195,7 +206,7 @@ func (e doctorEnv) checkPorts(settings config.Settings) []Check {
 	var checks []Check
 	for _, p := range ports {
 		if p.udp {
-			if e.udpListens(p.port) {
+			if udp[443] {
 				checks = append(checks, Check{Name: p.name, Pass: true, Detail: "listening"})
 			} else {
 				checks = append(checks, Check{Name: p.name, Pass: false, Detail: "not listening", Fix: "check sing-box and the container restart"})
@@ -212,11 +223,13 @@ func (e doctorEnv) checkPorts(settings config.Settings) []Check {
 }
 
 func checkCertificate(settings config.Settings, opts setup.Options) Check {
-	cert, err := acme.New(settings.Domain, settings.Email, opts.CertsDir(), opts.WebRoot).Certificate()
-	if err != nil {
+	mgr := acme.New(settings.Domain, settings.Email, opts.CertsDir(), opts.WebRoot)
+	if _, err := os.Stat(mgr.CertPath()); err != nil {
 		return Check{Name: "certificate", Pass: false, Detail: "not issued", Fix: "check the DNS A record and that port 80 is reachable; see raw renew-cert"}
 	}
-	if err := cert.VerifyHostname(settings.Domain); err != nil {
+	// Inspect also fails when the key does not match the certificate, which nginx would refuse to load.
+	cert, err := mgr.Inspect()
+	if err != nil {
 		return Check{Name: "certificate", Detail: err.Error(), Fix: "raw renew-cert"}
 	}
 	expires := cert.NotAfter
@@ -227,7 +240,7 @@ func checkCertificate(settings config.Settings, opts setup.Options) Check {
 	return Check{Name: "certificate", Pass: true, Detail: fmt.Sprintf("expires %s, %d days left", expires.Format(time.DateOnly), days)}
 }
 
-func (e doctorEnv) checkTransports(settings config.Settings) []Check {
+func (e doctorEnv) checkTransports(settings config.Settings, udp map[int]bool) []Check {
 	protos := config.ResolveProtocols(settings.Protocols)
 	var checks []Check
 	for _, proto := range protos {
@@ -243,7 +256,7 @@ func (e doctorEnv) checkTransports(settings config.Settings) []Check {
 	}
 	awgPort := strconv.Itoa(settings.AmneziaWGPort())
 	if slices.Contains(protos, string(config.ProtoAmneziaWG)) {
-		if e.udpListens(awgPort) {
+		if udp[settings.AmneziaWGPort()] {
 			checks = append(checks, Check{Name: "transport amneziawg", Pass: true, Detail: "udp " + awgPort + " listening"})
 		} else {
 			checks = append(checks, Check{Name: "transport amneziawg", Pass: false, Detail: "udp " + awgPort + " not listening", Fix: "check sing-box logs"})
@@ -295,7 +308,7 @@ func checkSubscriptions(snap setup.Snapshot, dir string) Check {
 	}
 	mismatches := 0
 	for _, c := range snap.Clients {
-		if !files[c.SubHash] {
+		if !transport.IsValidSubHash(c.SubHash) || !files[c.SubHash] {
 			mismatches++
 			continue
 		}
@@ -312,29 +325,26 @@ func checkSubscriptions(snap setup.Snapshot, dir string) Check {
 	return Check{Name: "subscriptions", Pass: true, Detail: fmt.Sprintf("%d subscriptions verified", len(snap.Clients))}
 }
 
-func (e doctorEnv) udpListens(port string) bool {
-	num, err := strconv.Atoi(port)
-	if err != nil {
-		return false
-	}
-	hexPort := fmt.Sprintf("%04X", num)
-	// Dual-stack sockets bound on :: appear only in /proc/net/udp6.
+// udpPorts returns every bound local UDP port; dual-stack sockets on :: appear only in /proc/net/udp6.
+func (e doctorEnv) udpPorts() map[int]bool {
+	ports := map[int]bool{}
 	for _, f := range []string{"/proc/net/udp", "/proc/net/udp6"} {
 		data, err := e.readFile(f)
 		if err != nil {
 			continue
 		}
-		for _, line := range strings.Split(string(data), "\n")[1:] {
+		for line := range strings.Lines(string(data)) {
 			fields := strings.Fields(line)
 			if len(fields) < 2 {
 				continue
 			}
-			if addr := strings.Split(fields[1], ":"); len(addr) == 2 && addr[1] == hexPort {
-				return true
+			_, hexPort, _ := strings.Cut(fields[1], ":")
+			if port, err := strconv.ParseUint(hexPort, 16, 16); err == nil {
+				ports[int(port)] = true
 			}
 		}
 	}
-	return false
+	return ports
 }
 
 func (e doctorEnv) checkKernelNetwork() []Check {

@@ -30,6 +30,16 @@ type Snapshot struct {
 
 func (s Snapshot) Applied() bool { return bytes.Equal(s.revision, s.applied) }
 
+// CertPending reports that an earlier apply used a different certificate pair than the one on disk now.
+func (s Snapshot) CertPending() bool {
+	return s.HasCert && len(s.applied) > 0 && certHash(s.revision) != certHash(s.applied)
+}
+
+func certHash(revision []byte) string {
+	hash, _, _ := bytes.Cut(revision, []byte(" "))
+	return string(hash)
+}
+
 func ReadSnapshot(ctx context.Context, store *db.Store, opts Options) (Snapshot, error) {
 	values, clients, err := store.Snapshot(ctx)
 	if err != nil {
@@ -141,6 +151,13 @@ func RebuildAll(ctx context.Context, store *db.Store, opts Options, force Change
 		cf := CorefilePath(opts.InstallDir)
 		cd = map[string][]byte{cf: RenderCorefile(s)}
 	}
+	var stale []string
+	if tp == nil {
+		stale = append(stale, filepath.Join(opts.InstallDir, "tproxy", "config.json"), filepath.Join(opts.InstallDir, "tproxy", "profiles.json"))
+	}
+	if cd == nil {
+		stale = append(stale, CorefilePath(opts.InstallDir))
+	}
 	path := filepath.Join(opts.InstallDir, "config.json")
 	checkSB := func() error { return run(ctx, updater.SingBoxBin(opts.InstallDir), "check", "-c", path) }
 	if opts.CheckSingBox != nil {
@@ -153,7 +170,7 @@ func RebuildAll(ctx context.Context, store *db.Store, opts Options, force Change
 	plan := rendered{
 		force:    force,
 		checkAll: restore == nil,
-		sb:       map[string][]byte{path: sb}, ng: ng, tp: tp, cd: cd,
+		sb:       map[string][]byte{path: sb}, ng: ng, tp: tp, cd: cd, stale: stale,
 		checkSB: checkSB,
 		checkNG: checkNG,
 	}
@@ -164,6 +181,7 @@ type rendered struct {
 	force            Changes
 	checkAll         bool
 	sb, ng, tp, cd   map[string][]byte
+	stale            []string
 	checkSB, checkNG func() error
 }
 
@@ -197,9 +215,7 @@ func (p rendered) commit(snap Snapshot, opts Options, activate Activate, restore
 	if err != nil {
 		return err
 	}
-	cert, _, _ := bytes.Cut(snap.revision, []byte(" "))
-	prev, _, _ := bytes.Cut(snap.applied, []byte(" "))
-	tlsChanged := !bytes.Equal(cert, prev)
+	tlsChanged := certHash(snap.revision) != certHash(snap.applied)
 	sb = sb || tlsChanged || p.force.SingBox
 	ng = ng || tlsChanged || p.force.Nginx
 	if sb || p.checkAll {
@@ -219,6 +235,12 @@ func (p rendered) commit(snap Snapshot, opts Options, activate Activate, restore
 	}
 	if err = files.publish(opts.SubsDir, snap.Settings, snap.Clients); err != nil {
 		return fmt.Errorf("publish subscriptions: %w", err)
+	}
+	// Removed only now: a failed activation must still find the files the old processes run on.
+	for _, path := range p.stale {
+		if err = files.remove(path); err != nil {
+			return fmt.Errorf("remove stale config: %w", err)
+		}
 	}
 	if err = files.replace(filepath.Join(opts.DataDir, "applied.rev"), snap.revision, 0600); err != nil {
 		return err

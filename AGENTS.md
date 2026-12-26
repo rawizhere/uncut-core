@@ -32,7 +32,7 @@ Operator and navigation guide for `uncut-core`: one Go binary (`raw`) renders ng
 - Trace a new setting through `internal/config/settings.go` (`Key*`, `ParseSettings`, validators), `setup.Bootstrap`, the affected renderers and `nodeops.Node`. Append schema migrations in order. Update CLI help, the TUI and README together.
 - Use `config.EffectiveProtocols` for client access and link rendering. Inheritance follows the server set. Disabled clients retain their token and get an empty file. WARP client overrides use `direct` or the empty stored value for `inherit`. Check both authenticated users and AWG addresses when changing routing.
 - `setup.ReadSnapshot` reads clients and settings in one transaction. `setup/rebuild.go` checks generated files and calls the daemon to activate services. `setup/files.go` journals replacements and publishes subscriptions. Keep the same snapshot through all three steps.
-- The daemon serializes rebuilds on loopback port 8088. `/healthz` reports managed processes. `raw doctor --json` also checks the applied revision and subscription contents. The marker `applied.rev` belongs to the data directory. It differs from the transport path revision.
+- The daemon serializes rebuilds on a `0600` Unix socket (`daemon.sock` in the data directory). Loopback port 8088 serves only read-only `/healthz`, which reports managed processes. `raw doctor --json` also checks the applied revision and subscription contents. The marker `applied.rev` belongs to the data directory. It differs from the transport path revision.
 - Deployment uses host networking. Port changes also affect `deployments/host.sh` and its `HOP`, `AWGPORT` and `TLSPORT` settings. Compose bind paths are fixed in `deployments/docker-compose.yml`. The installer rewrites `.env`.
 
 ## Local checks before push
@@ -48,7 +48,7 @@ These overwrite or invalidate issued client state and links, and refuse to run w
 - `raw rotate-paths` — regenerates all transport paths, invalidates every issued link.
 - `raw change-domain` — sets a new domain and requests a fresh certificate.
 - `raw set-sni` — sets a new Reality SNI (`--host` or arg).
-- `raw set-mtproto-tls` — changes or clears the MTProto FakeTLS mask (`--domain`).
+- `raw set-mtproto-tls` — changes or clears the MTProto FakeTLS mask (`<domain>` / `--domain`, or `--clear`).
 - `raw set-obfs` — changes or clears Hysteria2 salamander obfs (`--clear`).
 - `raw set-hop-ports` — sets a new Hysteria2 UDP hop range (`from:to`); issued `hy2://` links keep the old `mport=` range.
 - `raw set-awg-port` — sets a new AmneziaWG UDP port, invalidates issued `wireguard://` links.

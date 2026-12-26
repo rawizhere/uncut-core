@@ -34,41 +34,7 @@ func IsValidTag(s string) bool {
 	return true
 }
 
-func GenerateVLESSRealityLink(client config.Client, s config.Settings) string {
-	return fmt.Sprintf(
-		"vless://%s@%s:%d?type=tcp&encryption=none&security=reality&pbk=%s&fp=%s&sni=%s&sid=%s&spx=%%2F&flow=xtls-rprx-vision#%s",
-		client.UUID, s.Domain, s.ExternalTLSPort(), s.RealityPubKey, s.Fingerprint, s.RealityServerName, s.RealityShortID, linkLabel(client.Name, "reality", s.Tag),
-	)
-}
-
-func GenerateHysteria2Link(client config.Client, s config.Settings) string {
-	pass := client.Password
-	if pass == "" {
-		pass = client.UUID
-	}
-	link := fmt.Sprintf("hy2://%s@%s:443", pass, s.Domain)
-	if s.Hysteria2Obfs != "" {
-		link += "?obfs=salamander&obfs-password=" + s.Hysteria2Obfs
-	}
-	if s.Hysteria2HopPorts != "" {
-		sep := "?"
-		if strings.Contains(link, "?") {
-			sep = "&"
-		}
-		link += sep + "mport=" + config.FormatHopPortsForURI(s.Hysteria2HopPorts)
-	}
-	return link + "#" + linkLabel(client.Name, "hysteria2", s.Tag)
-}
-
-func GenerateVLESSWSLink(client config.Client, s config.Settings) string {
-	encodedPath := url.PathEscape(s.Transport.WS)
-	return fmt.Sprintf(
-		"vless://%s@%s:%d?type=ws&security=tls&path=%s&encryption=none&fp=%s#%s",
-		client.UUID, s.Domain, s.ExternalTLSPort(), encodedPath, s.Fingerprint, linkLabel(client.Name, "ws", s.Tag),
-	)
-}
-
-func xhttpExtra() string {
+var xhttpExtraEncoded = func() string {
 	extra, _ := json.Marshal(map[string]any{
 		"xmux": map[string]string{
 			"maxConcurrency":   "8-16",
@@ -77,28 +43,76 @@ func xhttpExtra() string {
 		"xPaddingBytes": config.XHTTPPaddingBytes,
 	})
 	return base64.RawURLEncoding.EncodeToString(extra)
+}()
+
+func encodedLabel(name, proto, tag string) string {
+	return url.PathEscape(linkLabel(name, proto, tag))
+}
+
+func GenerateVLESSRealityLink(client config.Client, s config.Settings) string {
+	return fmt.Sprintf(
+		"vless://%s@%s:%d?type=tcp&encryption=none&security=reality&pbk=%s&fp=%s&sni=%s&sid=%s&spx=%%2F&flow=xtls-rprx-vision#%s",
+		url.PathEscape(client.UUID), s.Domain, s.ExternalTLSPort(),
+		url.QueryEscape(s.RealityPubKey), url.QueryEscape(s.Fingerprint),
+		url.QueryEscape(s.RealityServerName), url.QueryEscape(s.RealityShortID),
+		encodedLabel(client.Name, "reality", s.Tag),
+	)
+}
+
+func GenerateHysteria2Link(client config.Client, s config.Settings) string {
+	pass := client.Password
+	if pass == "" {
+		pass = client.UUID
+	}
+	q := url.Values{}
+	if s.Hysteria2Obfs != "" {
+		q.Set("obfs", "salamander")
+		q.Set("obfs-password", s.Hysteria2Obfs)
+	}
+	if s.Hysteria2HopPorts != "" {
+		q.Set("mport", config.FormatHopPortsForURI(s.Hysteria2HopPorts))
+	}
+	link := fmt.Sprintf("hy2://%s@%s:443", url.User(pass).String(), s.Domain)
+	if enc := q.Encode(); enc != "" {
+		link += "?" + enc
+	}
+	return link + "#" + encodedLabel(client.Name, "hysteria2", s.Tag)
+}
+
+func GenerateVLESSWSLink(client config.Client, s config.Settings) string {
+	return fmt.Sprintf(
+		"vless://%s@%s:%d?type=ws&security=tls&path=%s&encryption=none&fp=%s#%s",
+		url.PathEscape(client.UUID), s.Domain, s.ExternalTLSPort(),
+		url.QueryEscape(s.Transport.WS), url.QueryEscape(s.Fingerprint),
+		encodedLabel(client.Name, "ws", s.Tag),
+	)
 }
 
 func GenerateXHTTPStealthLink(client config.Client, s config.Settings) string {
-	encodedPath := url.PathEscape(s.Transport.XHTTP)
 	return fmt.Sprintf(
 		"vless://%s@%s:%d?type=xhttp&security=tls&path=%s&encryption=none&mode=%s&host=%s&fp=%s&extra=%s#%s",
-		client.UUID, s.Domain, s.ExternalTLSPort(), encodedPath, config.XHTTPMode, s.Domain, s.Fingerprint, xhttpExtra(), linkLabel(client.Name, "xhttp", s.Tag),
+		url.PathEscape(client.UUID), s.Domain, s.ExternalTLSPort(),
+		url.QueryEscape(s.Transport.XHTTP), url.QueryEscape(config.XHTTPMode),
+		url.QueryEscape(s.Domain), url.QueryEscape(s.Fingerprint),
+		xhttpExtraEncoded, encodedLabel(client.Name, "xhttp", s.Tag),
 	)
 }
 
 func GenerateVLESSHTTPUpgradeLink(client config.Client, s config.Settings) string {
-	encodedPath := url.PathEscape(s.Transport.Upgrade)
 	return fmt.Sprintf(
 		"vless://%s@%s:%d?type=httpupgrade&security=tls&path=%s&encryption=none&host=%s&fp=%s#%s",
-		client.UUID, s.Domain, s.ExternalTLSPort(), encodedPath, s.Domain, s.Fingerprint, linkLabel(client.Name, "httpupgrade", s.Tag),
+		url.PathEscape(client.UUID), s.Domain, s.ExternalTLSPort(),
+		url.QueryEscape(s.Transport.Upgrade), url.QueryEscape(s.Domain),
+		url.QueryEscape(s.Fingerprint), encodedLabel(client.Name, "httpupgrade", s.Tag),
 	)
 }
 
 func GenerateVLESSGRPCLink(client config.Client, s config.Settings) string {
 	return fmt.Sprintf(
 		"vless://%s@%s:%d?type=grpc&security=tls&serviceName=%s&encryption=none&host=%s&fp=%s#%s",
-		client.UUID, s.Domain, s.ExternalTLSPort(), s.Transport.GRPC, s.Domain, s.Fingerprint, linkLabel(client.Name, "grpc", s.Tag),
+		url.PathEscape(client.UUID), s.Domain, s.ExternalTLSPort(),
+		url.QueryEscape(s.Transport.GRPC), url.QueryEscape(s.Domain),
+		url.QueryEscape(s.Fingerprint), encodedLabel(client.Name, "grpc", s.Tag),
 	)
 }
 
@@ -118,15 +132,19 @@ func GenerateAmneziaWGLink(client config.Client, s config.Settings) string {
 	q.Set("header_protection_key", s.AmneziaWGHeaderKey)
 	q.Set("content_padding_addition", config.AmneziaWGPadding)
 	obfs := s.AWGObfsParams()
-	for k, v := range map[string]int{
-		"jc": obfs.Jc, "jmin": obfs.Jmin, "jmax": obfs.Jmax,
-		"s1": obfs.S1, "s2": obfs.S2, "s3": obfs.S3, "s4": obfs.S4,
-		"h1": obfs.H1, "h2": obfs.H2, "h3": obfs.H3, "h4": obfs.H4,
-	} {
-		q.Set(k, strconv.Itoa(v))
-	}
+	q.Set("jc", strconv.Itoa(obfs.Jc))
+	q.Set("jmin", strconv.Itoa(obfs.Jmin))
+	q.Set("jmax", strconv.Itoa(obfs.Jmax))
+	q.Set("s1", strconv.Itoa(obfs.S1))
+	q.Set("s2", strconv.Itoa(obfs.S2))
+	q.Set("s3", strconv.Itoa(obfs.S3))
+	q.Set("s4", strconv.Itoa(obfs.S4))
+	q.Set("h1", strconv.Itoa(obfs.H1))
+	q.Set("h2", strconv.Itoa(obfs.H2))
+	q.Set("h3", strconv.Itoa(obfs.H3))
+	q.Set("h4", strconv.Itoa(obfs.H4))
 	return fmt.Sprintf("wireguard://%s@%s:%d?%s#%s",
-		url.QueryEscape(a.PrivKey), s.Domain, s.AmneziaWGPort(), q.Encode(), linkLabel(client.Name, "amneziawg", s.Tag))
+		url.QueryEscape(a.PrivKey), s.Domain, s.AmneziaWGPort(), q.Encode(), encodedLabel(client.Name, "amneziawg", s.Tag))
 }
 
 // GenerateAmneziaWGConf renders a standard AmneziaWG .conf file for routers and native clients.

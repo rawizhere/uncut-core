@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -50,7 +51,7 @@ func CheckBridge(ctx context.Context, domain, secret string) error {
 		case <-time.After(bridgeProbeBackoff):
 		}
 	}
-	return fmt.Errorf("bridge unreachable on %s: %w", target, lastErr)
+	return fmt.Errorf("bridge unreachable: %w", lastErr)
 }
 
 // CheckBackend: the page renders identically with a dead backend, so the symptom is invisible until a client actually connects.
@@ -70,16 +71,20 @@ func CheckBackend(ctx context.Context, backend string) error {
 func probeBridge(ctx context.Context, domain, target string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("invalid bridge probe URL")
 	}
 	// The server answers only its own hostname and only for a loopback peer it can attribute to a single address.
 	req.Host = domain
 	req.Header.Set("X-Forwarded-For", "127.0.0.1")
 
-	client := &http.Client{Timeout: bridgeProbeTimeout}
+	client := &http.Client{Timeout: bridgeProbeTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		var u *url.Error
+		if errors.As(err, &u) {
+			return nil, fmt.Errorf("bridge request: %w", u.Err)
+		}
+		return nil, errors.New("bridge request failed")
 	}
 	defer func() { _ = resp.Body.Close() }()
 

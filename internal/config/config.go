@@ -95,16 +95,22 @@ type LoopbackPorts struct {
 	EgressProbe int
 }
 
-// ProtocolPort is the loopback TCP inbound of a protocol; false for hysteria2, which owns UDP 443.
+// ProtocolPort returns the loopback TCP inbound port of a protocol.
 func ProtocolPort(p string) (int, bool) {
-	port, ok := map[InboundProtocol]int{
-		ProtoVLESSWS:          Ports.WS,
-		ProtoXHTTPStealth:     Ports.XHTTP,
-		ProtoVLESSGRPC:        Ports.GRPC,
-		ProtoVLESSHTTPUpgrade: Ports.Upgrade,
-		ProtoVLESSReality:     Ports.Reality,
-	}[InboundProtocol(p)]
-	return port, ok
+	switch InboundProtocol(p) {
+	case ProtoVLESSWS:
+		return Ports.WS, true
+	case ProtoXHTTPStealth:
+		return Ports.XHTTP, true
+	case ProtoVLESSGRPC:
+		return Ports.GRPC, true
+	case ProtoVLESSHTTPUpgrade:
+		return Ports.Upgrade, true
+	case ProtoVLESSReality:
+		return Ports.Reality, true
+	default:
+		return 0, false
+	}
 }
 
 // DefaultProtocols is the one protocol list: every known protocol, on by default, in render order.
@@ -157,14 +163,18 @@ func ResolveProtocols(raw []string) []string {
 	return out
 }
 
-// EffectiveProtocols is the one rule for what a client gets: an explicit list is an allowlist (off stays off), anything else is its creation snapshot plus the server set; both cut to the server's active set. Client order first, then the server's, so subscriptions stay byte-stable.
+// EffectiveProtocols returns a client's active protocols intersected with the server set.
 func EffectiveProtocols(c Client, serverRaw []string) []string {
+	return EffectiveProtocolsForServer(c, ResolveProtocols(serverRaw))
+}
+
+// EffectiveProtocolsForServer computes effective protocols against a pre-resolved server list.
+func EffectiveProtocolsForServer(c Client, server []string) []string {
 	if c.Disabled {
 		return nil
 	}
-	server := ResolveProtocols(serverRaw)
 	protos := c.Protocols
-	if !c.ProtocolsExplicit || len(protos) == 0 {
+	if !c.ProtocolsExplicit {
 		protos = append(slices.Clone(protos), server...)
 	}
 	out := make([]string, 0, len(server))
@@ -351,6 +361,11 @@ func CleanWebProxySecrets(raw []string) ([]string, error) {
 	return out, nil
 }
 
+// MTProtoFakeTLSSecret encodes the ee tag, 16-byte raw secret, and impersonated domain hex.
+func MTProtoFakeTLSSecret(raw, tlsDomain string) string {
+	return "ee" + raw + hex.EncodeToString([]byte(tlsDomain))
+}
+
 // HTTPSHost returns Domain or Domain:port when a non-default external TLS port is set.
 func (s Settings) HTTPSHost() string {
 	if p := s.ExternalTLSPort(); p != DefaultTLSPort {
@@ -405,7 +420,10 @@ func ParseAndValidateHopPorts(raw string, awgPort int) (string, error) {
 			return "", fmt.Errorf("hop range %d:%d overlaps reserved node port %d", from, to, taken)
 		}
 	}
-	if awgPort > 0 && awgPort >= from && awgPort <= to {
+	if awgPort <= 0 {
+		awgPort = DefaultAmneziaWGPort
+	}
+	if awgPort >= from && awgPort <= to {
 		return "", fmt.Errorf("hop range %d:%d overlaps AmneziaWG port %d", from, to, awgPort)
 	}
 	return fmt.Sprintf("%d:%d", from, to), nil

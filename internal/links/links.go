@@ -31,21 +31,19 @@ func DeriveCapability(domain, secretHex string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// BridgeURL: https + the node's domain (with :port when non-443) + a capability only its secret produces.
+// BridgeURL formats the https bridge URL with the derived capability token.
 func BridgeURL(domain string, port int, secretHex string) string {
 	cap := DeriveCapability(domain, secretHex)
 	if cap == "" {
 		return ""
 	}
-	if port > 0 && port != 443 {
-		return fmt.Sprintf("https://%s:%d/?bridge=%s", domain, port, cap)
-	}
-	return fmt.Sprintf("https://%s/?bridge=%s", domain, cap)
+	host := config.Settings{Domain: domain, TLSPort: port}.HTTPSHost()
+	return fmt.Sprintf("https://%s/?bridge=%s", host, cap)
 }
 
-// MTProtoFakeTLSSecret: the ee tag (TLS transport, random padding) + raw 16-byte secret + hex of the impersonated domain.
+// MTProtoFakeTLSSecret forwards to config.MTProtoFakeTLSSecret.
 func MTProtoFakeTLSSecret(raw, tlsDomain string) string {
-	return "ee" + raw + hex.EncodeToString([]byte(tlsDomain))
+	return config.MTProtoFakeTLSSecret(raw, tlsDomain)
 }
 
 // TMeProxyURL is the t.me frontend form of the FakeTLS proxy link.
