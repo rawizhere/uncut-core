@@ -77,7 +77,10 @@ func newRootCmd(app *cliApp) *cobra.Command {
 				app.node = nodeops.New(nil, app.opts, app.reloader)
 				return nil
 			}
-			_ = os.MkdirAll(app.dataDir, 0755)
+			// 0755 lets the nginx workers traverse into their log directory.
+			if err := os.MkdirAll(app.dataDir, 0755); err != nil {
+				return fmt.Errorf("create data directory: %w", err)
+			}
 			var err error
 			app.store, err = db.New(filepath.Join(app.dataDir, "uncut.db"))
 			if err != nil {
@@ -233,27 +236,12 @@ func (a *cliApp) daemonCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "daemon",
 		Short: "Run Uncut Core Supervisor Daemon",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			appCfg := config.LoadAppConfig()
 
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-
-			// Reap orphaned children when running as container PID 1.
-			if os.Getpid() == 1 {
-				sigChld := make(chan os.Signal, 16)
-				signal.Notify(sigChld, syscall.SIGCHLD)
-				go func() {
-					for range sigChld {
-						for {
-							var status syscall.WaitStatus
-							if pid, _ := syscall.Wait4(-1, &status, syscall.WNOHANG, nil); pid <= 0 {
-								break
-							}
-						}
-					}
-				}()
-			}
 
 			return nodeops.Daemon(ctx, a.store, appCfg, a.opts)
 		},
@@ -270,41 +258,35 @@ func (a *cliApp) singboxVersionCmd() *cobra.Command {
 		Args:        cobra.MaximumNArgs(1),
 		Annotations: map[string]string{noStore: "true"},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
+			// Ctrl+C must reach the rollback instead of killing the switch halfway.
+			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			out := cmd.OutOrStdout()
 			if reset {
 				if len(args) > 0 {
 					return fmt.Errorf("pass either a version or --reset, not both")
 				}
 				removed, err := a.node.ResetSingbox(ctx)
-				if !removed && err != nil {
+				if err != nil {
 					return err
 				}
-				if removed && err != nil {
-					fmt.Printf("Volume sing-box override removed; not switched yet: %v\n", err)
-					return nil
-				}
 				if !removed {
-					fmt.Printf("Already using the image sing-box binary (%s).\n", updater.ImageVersion())
+					_, _ = fmt.Fprintf(out, "Already using the image sing-box binary (%s).\n", updater.ImageVersion())
 					return nil
 				}
-				fmt.Printf("Volume sing-box override removed; restarted onto image sing-box (%s).\n", updater.ImageVersion())
+				_, _ = fmt.Fprintf(out, "Volume sing-box override removed; restarted onto image sing-box (%s).\n", updater.ImageVersion())
 				return nil
 			}
 			if len(args) != 1 {
 				return fmt.Errorf("version is required (or pass --reset to restore the image binary)")
 			}
 			target := strings.TrimPrefix(args[0], "v")
-			fmt.Println("Note: upstream shtorm-7 binaries do not include the local muxfix patch and shadow the image binary until `raw singbox-version --reset`.")
-			fmt.Printf("Downloading and installing %s...\n", target)
-			installed, err := a.node.SwitchSingbox(ctx, target)
-			if !installed && err != nil {
+			_, _ = fmt.Fprintln(out, "Note: upstream shtorm-7 binaries do not include the local muxfix patch and shadow the image binary until `raw singbox-version --reset`.")
+			_, _ = fmt.Fprintf(out, "Downloading and installing %s...\n", target)
+			if err := a.node.SwitchSingbox(ctx, target); err != nil {
 				return err
 			}
-			if installed && err != nil {
-				fmt.Printf("Sing-box installed; not switched yet: %v\n", err)
-				return nil
-			}
-			fmt.Println("Sing-box installed and restarted onto the new binary.")
+			_, _ = fmt.Fprintln(out, "Sing-box installed and restarted onto the new binary.")
 			return nil
 		},
 	}
@@ -316,6 +298,7 @@ func (a *cliApp) menuCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "menu",
 		Short: "Open interactive terminal administration menu",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return a.openMenu(cmd)
 		},
@@ -527,6 +510,7 @@ func (a *cliApp) listClientsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List all active clients",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			list, err := a.node.ListClients(cmd.Context())
 			if err != nil {
@@ -564,6 +548,7 @@ func (a *cliApp) syncIPCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "sync-ip",
 		Short: "Sync public IPv4 address",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			newIP, err := a.node.SyncIP(cmd.Context(), forceIP)
 			if err != nil {
@@ -582,6 +567,7 @@ func (a *cliApp) renewCertCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "renew-cert",
 		Short: "Force renewal of SSL/TLS certificate",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := a.node.RenewCert(cmd.Context()); err != nil {
 				return err
@@ -613,6 +599,7 @@ func (a *cliApp) doctorCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "doctor",
 		Short: "Run local health checks: daemon, configs, revision, dns, ports, certificate, transports, tg bridge, subscriptions",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			checks := a.node.Doctor(cmd.Context())
 			failed := 0
@@ -659,6 +646,7 @@ func (a *cliApp) infoCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "info",
 		Short: "Print node state: region, transport revision, certificate expiry",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			info, err := a.node.GetInfo()
 			if err != nil {
@@ -671,19 +659,20 @@ func (a *cliApp) infoCmd() *cobra.Command {
 				return enc.Encode(info)
 			}
 
-			fmt.Printf("version:       %s\n", info.Version)
-			fmt.Printf("tag:           %s\n", info.Tag)
-			fmt.Printf("domain:        %s\n", info.Domain)
+			out := cmd.OutOrStdout()
+			_, _ = fmt.Fprintf(out, "version:       %s\n", info.Version)
+			_, _ = fmt.Fprintf(out, "tag:           %s\n", info.Tag)
+			_, _ = fmt.Fprintf(out, "domain:        %s\n", info.Domain)
 			if info.TLSPort != 0 && info.TLSPort != config.DefaultTLSPort {
-				fmt.Printf("tls port:      %d\n", info.TLSPort)
+				_, _ = fmt.Fprintf(out, "tls port:      %d\n", info.TLSPort)
 			}
-			fmt.Printf("transport rev: %s\n", info.TransportRev)
-			fmt.Printf("protocols:     %s\n", strings.Join(info.Protocols, ", "))
-			fmt.Printf("clients:       %d\n", info.Clients)
-			fmt.Printf("cert expires:  %s\n", info.CertExpires)
-			fmt.Printf("egress:        %s\n", cmp.Or(info.Egress, "direct"))
+			_, _ = fmt.Fprintf(out, "transport rev: %s\n", info.TransportRev)
+			_, _ = fmt.Fprintf(out, "protocols:     %s\n", strings.Join(info.Protocols, ", "))
+			_, _ = fmt.Fprintf(out, "clients:       %d\n", info.Clients)
+			_, _ = fmt.Fprintf(out, "cert expires:  %s\n", info.CertExpires)
+			_, _ = fmt.Fprintf(out, "egress:        %s\n", cmp.Or(info.Egress, "direct"))
 			if info.Upstream != "" {
-				fmt.Printf("upstream:      %s\n", info.Upstream)
+				_, _ = fmt.Fprintf(out, "upstream:      %s\n", info.Upstream)
 			}
 			if info.TelegramRoute {
 				mode := "on"
@@ -692,33 +681,33 @@ func (a *cliApp) infoCmd() *cobra.Command {
 				} else if info.Egress == "warp" {
 					mode = "on (bypass WARP)"
 				}
-				fmt.Printf("tg route:      %s\n", mode)
+				_, _ = fmt.Fprintf(out, "tg route:      %s\n", mode)
 			}
 			if !info.WebProxyEnabled {
-				fmt.Println("tg web proxy:  off (raw set-webproxy --on)")
+				_, _ = fmt.Fprintln(out, "tg web proxy:  off (raw set-webproxy --on)")
 			} else if info.WebProxyURL != "" {
-				fmt.Printf("tg web proxy:  %s\n", info.WebProxyURL)
-				fmt.Printf("bridge page:   %s\n", info.BridgeURL)
+				_, _ = fmt.Fprintf(out, "tg web proxy:  %s\n", info.WebProxyURL)
+				_, _ = fmt.Fprintf(out, "bridge page:   %s\n", info.BridgeURL)
 			}
 			if len(info.WebProxyExtraSecrets) > 0 {
-				fmt.Printf("tg wp secrets: %d extra\n", len(info.WebProxyExtraSecrets))
+				_, _ = fmt.Fprintf(out, "tg wp secrets: %d extra\n", len(info.WebProxyExtraSecrets))
 			}
 			if info.MTProtoURL != "" {
-				fmt.Printf("mtproto:       %s\n", info.MTProtoURL)
-				fmt.Printf("mtproto fake:  %s\n", info.MTProtoTLSDomain)
+				_, _ = fmt.Fprintf(out, "mtproto:       %s\n", info.MTProtoURL)
+				_, _ = fmt.Fprintf(out, "mtproto fake:  %s\n", info.MTProtoTLSDomain)
 			} else {
-				fmt.Println("mtproto:       FakeTLS off (raw set-mtproto-tls --domain <third-party>)")
+				_, _ = fmt.Fprintln(out, "mtproto:       FakeTLS off (raw set-mtproto-tls <third-party>)")
 			}
 			if info.SingBoxVersion != "" {
-				fmt.Printf("singbox:       %s\n", info.SingBoxVersion)
+				_, _ = fmt.Fprintf(out, "singbox:       %s\n", info.SingBoxVersion)
 			}
 			if info.SingBoxImageVersion != "" && info.SingBoxImageVersion != info.SingBoxVersion {
-				fmt.Printf("singbox image: %s (volume copy takes precedence; raw menu: switch)\n", info.SingBoxImageVersion)
+				_, _ = fmt.Fprintf(out, "singbox image: %s (volume copy takes precedence; raw menu: switch)\n", info.SingBoxImageVersion)
 			}
 			if info.DoHEnabled {
-				fmt.Printf("doh:           %s\n", info.DohURL)
+				_, _ = fmt.Fprintf(out, "doh:           %s\n", info.DohURL)
 			} else {
-				fmt.Println("doh:           off (raw set-doh --on)")
+				_, _ = fmt.Fprintln(out, "doh:           off (raw set-doh --on)")
 			}
 			return nil
 		},
@@ -735,6 +724,7 @@ func (a *cliApp) setProtocolsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set-protocols",
 		Short: "Replace the node's server protocol set",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(protos) == 0 {
 				return fmt.Errorf("--protocols is required")
@@ -1051,10 +1041,11 @@ func (a *cliApp) setEgressCmd() *cobra.Command {
 	var clearEgress bool
 	cmd := &cobra.Command{
 		Use:   "set-egress warp",
+		Args:  cobra.MaximumNArgs(1),
 		Short: "Exit client traffic through Cloudflare WARP instead of the node's own address; --clear goes back to direct",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if clearEgress == (len(args) == 1 && args[0] == "warp") {
-				return fmt.Errorf("pass warp or --clear")
+			if clearEgress != (len(args) == 0) || (!clearEgress && args[0] != "warp") {
+				return fmt.Errorf("pass either warp or --clear")
 			}
 			if err := a.node.SetEgress(cmd.Context(), clearEgress); err != nil {
 				return err
@@ -1110,6 +1101,7 @@ func (a *cliApp) rotatePathsCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "rotate-paths",
 		Short: "Regenerate random transport paths; every issued client link dies",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			rev, err := a.node.RotatePaths(cmd.Context())
 			if err != nil {
@@ -1171,10 +1163,22 @@ func (a *cliApp) setClientProtocolsCmd() *cobra.Command {
 
 func (a *cliApp) setMTProtoTLSCmd() *cobra.Command {
 	var domain string
+	var clearTLS bool
 	cmd := &cobra.Command{
-		Use:   "set-mtproto-tls",
-		Short: "Enable MTProxy FakeTLS via a third-party domain; empty --domain disables",
+		Use:   "set-mtproto-tls [domain]",
+		Short: "Enable MTProxy FakeTLS via a third-party domain; --clear disables it",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				if domain != "" {
+					return fmt.Errorf("give the domain either as an argument or with --domain, not both")
+				}
+				domain = args[0]
+			}
+			domain = strings.TrimSpace(domain)
+			if clearTLS == (domain != "") {
+				return fmt.Errorf("pass either a third-party domain or --clear to disable FakeTLS")
+			}
 			result, err := a.node.SetMTProtoTLSDomain(cmd.Context(), domain)
 			if err != nil {
 				return err
@@ -1187,6 +1191,7 @@ func (a *cliApp) setMTProtoTLSCmd() *cobra.Command {
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&clearTLS, "clear", false, "disable MTProto FakeTLS")
 	cmd.Flags().StringVar(&domain, "domain", "", "third-party domain for FakeTLS (must differ from node domain and reality SNI)")
 	return cmd
 }
@@ -1194,10 +1199,14 @@ func (a *cliApp) setMTProtoTLSCmd() *cobra.Command {
 func (a *cliApp) setSNICmd() *cobra.Command {
 	var host string
 	cmd := &cobra.Command{
-		Use:   "set-sni",
+		Use:   "set-sni [host]",
 		Short: "Change the reality impersonation SNI; regenerates every client link",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if host == "" && len(args) > 0 {
+			if len(args) > 0 {
+				if host != "" {
+					return fmt.Errorf("give the host either as an argument or with --host, not both")
+				}
 				host = args[0]
 			}
 			if host == "" {
@@ -1221,6 +1230,7 @@ func versionCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:         "version",
 		Short:       "Print the binary version",
+		Args:        cobra.NoArgs,
 		Annotations: map[string]string{noStore: "true"},
 		Run: func(cmd *cobra.Command, args []string) {
 			_, _ = fmt.Fprintln(cmd.OutOrStdout(), config.Version)
@@ -1236,6 +1246,7 @@ func (a *cliApp) setCertCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "set-cert",
 		Short: "Install custom/wildcard TLS certificate on the node",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if certB64 == "" || keyB64 == "" {
 				return fmt.Errorf("--cert-base64 and --key-base64 are required")
@@ -1267,6 +1278,7 @@ func (a *cliApp) backupCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "backup",
 		Short: "Snapshot the node database to backup_<timestamp>.db in the data directory",
+		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			file, err := a.node.ExportBackup()
 			if err != nil {

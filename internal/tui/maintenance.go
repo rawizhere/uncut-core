@@ -75,7 +75,10 @@ func (m *Menu) showMaintenanceMenu(ctx context.Context) {
 }
 
 func (m *Menu) setDNS(ctx context.Context) {
-	s := m.current()
+	s, ok := m.settings()
+	if !ok {
+		return
+	}
 	fmt.Printf("\nCurrent CoreDNS upstreams: %s\n", strings.Join(s.CoreDNSUpstreams(), " "))
 	fmt.Printf("Current AWG DNS:           %s\n\n", strings.Join(s.AmneziaWGDNS(), ", "))
 
@@ -118,9 +121,8 @@ func (m *Menu) setDNS(ctx context.Context) {
 }
 
 func (m *Menu) renewCertificate(ctx context.Context) {
-	settings := m.loaded()
-	if settings == nil {
-		fmt.Println("Failed to load settings.")
+	settings, ok := m.settings()
+	if !ok {
 		return
 	}
 
@@ -199,13 +201,8 @@ func (m *Menu) switchSingboxVersion(ctx context.Context) {
 
 	fmt.Println("Note: upstream shtorm-7 releases do not include the local muxfix patch and shadow the image binary until reset.")
 	fmt.Printf("Downloading and installing %s...\n", targetVer)
-	installed, err := m.node.SwitchSingbox(ctx, targetVer)
-	if !installed && err != nil {
+	if err := m.node.SwitchSingbox(ctx, targetVer); err != nil {
 		fmt.Printf("Installation error: %v\n\n", err)
-		return
-	}
-	if installed && err != nil {
-		fmt.Printf("Sing-box installed; not switched yet: %v\n\n", err)
 		return
 	}
 	fmt.Printf("Sing-box updated to %s and service restarted.\n\n", targetVer)

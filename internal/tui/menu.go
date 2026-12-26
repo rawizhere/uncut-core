@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -24,21 +25,28 @@ func NewMenu(node *nodeops.Node) *Menu {
 	return &Menu{node: node}
 }
 
-// loaded reads the settings fresh each time, so a screen never shows a copy from before a nodeops change.
-func (m *Menu) loaded() *config.Settings {
+// settings reads the store fresh each time and prints a load failure; callers stop when ok is false.
+func (m *Menu) settings() (s config.Settings, ok bool) {
 	s, err := m.node.LoadSettings()
 	if err != nil {
-		return nil
+		fmt.Printf("\nFailed to load settings: %v\n", err)
+		return config.Settings{}, false
 	}
-	return &s
+	return s, true
 }
 
-// current is loaded for screens that only display a value: a load failure shows blanks.
-func (m *Menu) current() config.Settings {
-	if s := m.loaded(); s != nil {
-		return *s
+// confirm asks a yes/no question; cancelling the form counts as no.
+func confirm(title string) bool {
+	var yes bool
+	err := huh.NewForm(huh.NewGroup(huh.NewConfirm().Title(title).Value(&yes))).Run()
+	return err == nil && yes
+}
+
+// printHostHint prints the host firewall command that matches the stored ports.
+func (m *Menu) printHostHint(prefix string) {
+	if s, ok := m.settings(); ok {
+		fmt.Printf("%s: %s\n", prefix, config.HostApplyCommand(s))
 	}
-	return config.Settings{}
 }
 
 func (m *Menu) Run(ctx context.Context) error {
@@ -118,11 +126,15 @@ func (m *Menu) showStatus() {
 		fmt.Printf("\nFailed to load node state: %v\n", err)
 		return
 	}
+	s, ok := m.settings()
+	if !ok {
+		return
+	}
 	host := system.GetHostMetrics(m.node.Options().DataDir)
 
 	fmt.Println("\n==================================")
 	fmt.Printf("Server Hostname: %s\n", info.Domain)
-	fmt.Printf("Public IPv4:     %s\n", m.current().IP)
+	fmt.Printf("Public IPv4:     %s\n", s.IP)
 	fmt.Printf("Active Clients:  %d\n", info.Clients)
 	fmt.Printf("Active Inbounds: %s\n", strings.Join(info.Protocols, ", "))
 	fmt.Println("----------------------------------")
@@ -134,7 +146,11 @@ func (m *Menu) showStatus() {
 	if info.SingBoxVersion != "" {
 		fmt.Printf("Sing-box:        %s\n", info.SingBoxVersion)
 	}
-	fmt.Printf("DoH Endpoint:    %s\n", info.DohURL)
+	if info.DoHEnabled {
+		fmt.Printf("DoH Endpoint:    %s\n", info.DohURL)
+	} else {
+		fmt.Println("DoH Endpoint:    off")
+	}
 	if info.CertExpires != "" {
 		fmt.Printf("SSL Expiry Date: %s\n", info.CertExpires)
 	} else {
@@ -143,20 +159,29 @@ func (m *Menu) showStatus() {
 	fmt.Println("==================================")
 }
 
-func (m *Menu) manageProtocols(ctx context.Context) {
-	activeMap := make(map[string]bool)
-	for _, p := range m.current().Protocols {
-		activeMap[p] = true
-	}
-
-	selected := make([]string, 0)
+// protocolSelection orders protocols the way the editors list them.
+func protocolSelection(active []string) []string {
+	var out []string
 	for _, p := range config.DefaultProtocols {
-		if activeMap[string(p)] {
-			selected = append(selected, string(p))
+		if slices.Contains(active, string(p)) {
+			out = append(out, string(p))
 		}
 	}
+	return out
+}
 
-	curr := m.current()
+func sameProtocols(a, b []string) bool {
+	return slices.Equal(protocolSelection(a), protocolSelection(b))
+}
+
+func (m *Menu) manageProtocols(ctx context.Context) {
+	curr, ok := m.settings()
+	if !ok {
+		return
+	}
+	before := protocolSelection(config.ResolveProtocols(curr.Protocols))
+	selected := slices.Clone(before)
+
 	tlsPort := curr.ExternalTLSPort()
 	var options []huh.Option[string]
 	for _, p := range config.DefaultProtocols {
@@ -198,6 +223,12 @@ func (m *Menu) manageProtocols(ctx context.Context) {
 		return
 	}
 
+	// Saving an unchanged list would pin a node that follows the default set.
+	if sameProtocols(before, selected) {
+		fmt.Println("\nProtocols unchanged.")
+		return
+	}
+
 	applied, err := m.node.SetProtocols(ctx, selected)
 	if err != nil {
 		fmt.Printf("Error: %v\n", err)
@@ -207,7 +238,11 @@ func (m *Menu) manageProtocols(ctx context.Context) {
 }
 
 func (m *Menu) changeDomain(ctx context.Context) {
-	currentDomain := m.current().Domain
+	s, ok := m.settings()
+	if !ok {
+		return
+	}
+	currentDomain := s.Domain
 
 	var newDomain string
 	input := huh.NewInput().
@@ -223,15 +258,7 @@ func (m *Menu) changeDomain(ctx context.Context) {
 		return
 	}
 
-	var confirm bool
-	cForm := huh.NewForm(
-		huh.NewGroup(
-			huh.NewConfirm().
-				Title(fmt.Sprintf("Confirm changing domain to %s?", newDomain)).
-				Value(&confirm),
-		),
-	)
-	if err := cForm.Run(); err != nil || !confirm {
+	if !confirm(fmt.Sprintf("Confirm changing domain to %s?", newDomain)) {
 		return
 	}
 
@@ -244,10 +271,11 @@ func (m *Menu) changeDomain(ctx context.Context) {
 }
 
 func (m *Menu) changeRealitySNI(ctx context.Context) {
-	current := config.DefaultSNI
-	if settings := m.loaded(); settings != nil {
-		current = settings.RealityServerName
+	s, ok := m.settings()
+	if !ok {
+		return
 	}
+	current := s.RealityServerName
 
 	var newSNI string
 	input := huh.NewInput().
@@ -255,6 +283,9 @@ func (m *Menu) changeRealitySNI(ctx context.Context) {
 		Value(&newSNI)
 
 	if err := input.Run(); err != nil || strings.TrimSpace(newSNI) == "" {
+		return
+	}
+	if !confirm(fmt.Sprintf("Change the Reality SNI to %s? Every issued client link dies.", strings.TrimSpace(newSNI))) {
 		return
 	}
 
@@ -267,15 +298,7 @@ func (m *Menu) changeRealitySNI(ctx context.Context) {
 }
 
 func (m *Menu) rotatePaths(ctx context.Context) {
-	var confirm bool
-	form := huh.NewForm(
-		huh.NewGroup(
-			huh.NewConfirm().
-				Title("Rotate transport paths? Every issued client link dies.").
-				Value(&confirm),
-		),
-	)
-	if err := form.Run(); err != nil || !confirm {
+	if !confirm("Rotate transport paths? Every issued client link dies.") {
 		return
 	}
 
@@ -321,18 +344,34 @@ func (m *Menu) showTGSecret() {
 		fmt.Printf("MTProto:    %s\n", info.MTProtoURL)
 		printQR(info.MTProtoURL)
 	} else {
-		fmt.Println("MTProto:    FakeTLS off (item 9 or `raw set-mtproto-tls --domain <third-party>`)")
+		fmt.Println("MTProto:    FakeTLS off (item 9 or `raw set-mtproto-tls <third-party>`)")
 	}
 	fmt.Println("==========================")
 }
 
 func (m *Menu) changeMTProtoTLS(ctx context.Context) {
-	current := m.current().MTProtoTLSDomain
-	var input string
+	s, ok := m.settings()
+	if !ok {
+		return
+	}
+	current := s.MTProtoTLSDomain
+	input := current
 	form := huh.NewInput().
-		Title(fmt.Sprintf("Current MTProto FakeTLS domain: %s\nThird-party domain (empty disables):", current)).
+		Title("MTProto FakeTLS third-party domain (clear the field to disable):").
 		Value(&input)
 	if err := form.Run(); err != nil {
+		return
+	}
+	input = strings.ToLower(strings.TrimSpace(input))
+	if input == current {
+		fmt.Println("\nMTProto FakeTLS unchanged.")
+		return
+	}
+	question := fmt.Sprintf("Set the MTProto FakeTLS domain to %s? Issued FakeTLS links die.", input)
+	if input == "" {
+		question = fmt.Sprintf("Disable MTProto FakeTLS (now %s)? Issued FakeTLS links die.", current)
+	}
+	if !confirm(question) {
 		return
 	}
 	result, err := m.node.SetMTProtoTLSDomain(ctx, input)
@@ -356,7 +395,7 @@ func printQR(url string) {
 
 // subscriptionURL renders the subscription URL with the node's stored transport.
 func (m *Menu) subscriptionURL(subHash string) string {
-	if settings := m.loaded(); settings != nil && settings.Transport != nil {
+	if settings, ok := m.settings(); ok && settings.Transport != nil {
 		return settings.Transport.SubURL(settings.HTTPSHost(), subHash)
 	}
 	// No settings, no URL: a built-in default would be a link that dies the moment the real transport loads.
@@ -364,7 +403,10 @@ func (m *Menu) subscriptionURL(subHash string) string {
 }
 
 func (m *Menu) setHysteriaBandwidth(ctx context.Context) {
-	curr := m.current()
+	curr, ok := m.settings()
+	if !ok {
+		return
+	}
 	upVal := cmp.Or(curr.Hysteria2UpMbps, "BBR (uncapped)")
 	downVal := cmp.Or(curr.Hysteria2DownMbps, "BBR (uncapped)")
 	fmt.Printf("\nCurrent bandwidth caps: up %s, down %s\n", upVal, downVal)
@@ -403,7 +445,10 @@ func (m *Menu) setHysteriaBandwidth(ctx context.Context) {
 
 // setHysteriaObfs switches UDP 443 between the salamander layer and the h3 masquerade posture; either switch goes stale on issued hy2 links until clients refresh their subscriptions.
 func (m *Menu) setHysteriaObfs(ctx context.Context) {
-	curr := m.current()
+	curr, ok := m.settings()
+	if !ok {
+		return
+	}
 	posture := "h3 masquerade, unauthenticated probes get the stock 404"
 	if curr.Hysteria2Obfs != "" {
 		posture = "salamander obfs on, UDP 443 answers nothing an h3 client can read"
@@ -442,7 +487,9 @@ func (m *Menu) setHysteriaObfs(ctx context.Context) {
 		password = strings.TrimSpace(custom)
 	}
 
-	fmt.Println("This kills issued hy2 links until clients refresh their subscription.")
+	if !confirm("Change the Hysteria 2 posture? Issued hy2 links die until clients refresh their subscription.") {
+		return
+	}
 	if err := m.node.SetHysteria2Obfs(ctx, password); err != nil {
 		fmt.Printf("Error: %v\n", err)
 		return
@@ -455,7 +502,10 @@ func (m *Menu) setHysteriaObfs(ctx context.Context) {
 }
 
 func (m *Menu) setHysteriaHopPorts(ctx context.Context) {
-	s := m.current()
+	s, ok := m.settings()
+	if !ok {
+		return
+	}
 	current := s.Hysteria2HopPorts
 	if current == "" {
 		current = config.Hysteria2HopPortsDefault
@@ -484,15 +534,7 @@ func (m *Menu) setHysteriaHopPorts(ctx context.Context) {
 		storeValue = validated
 	}
 
-	var confirm bool
-	cForm := huh.NewForm(
-		huh.NewGroup(
-			huh.NewConfirm().
-				Title(fmt.Sprintf("Change the Hysteria 2 UDP hop range to %s? Issued hy2:// links carry the old mport= range and die.", target)).
-				Value(&confirm),
-		),
-	)
-	if err := cForm.Run(); err != nil || !confirm {
+	if !confirm(fmt.Sprintf("Change the Hysteria 2 UDP hop range to %s? Issued hy2:// links carry the old mport= range and die.", target)) {
 		return
 	}
 
@@ -502,12 +544,16 @@ func (m *Menu) setHysteriaHopPorts(ctx context.Context) {
 		return
 	}
 	fmt.Printf("\nHysteria 2 hop ports set to %s; configs rebuilt.\n", applied)
-	fmt.Printf("Apply it on the host: %s\n", config.HostApplyCommand(m.current()))
+	m.printHostHint("Apply it on the host")
 	fmt.Println("hy2:// links already issued carry the old mport= range and must be re-issued.")
 }
 
 func (m *Menu) setAmneziaWGPort(ctx context.Context) {
-	current := m.current().AmneziaWGPort()
+	s, ok := m.settings()
+	if !ok {
+		return
+	}
+	current := s.AmneziaWGPort()
 	fmt.Printf("\nCurrent AmneziaWG port: %d (default %d)\n", current, config.DefaultAmneziaWGPort)
 
 	var portStr string
@@ -525,15 +571,7 @@ func (m *Menu) setAmneziaWGPort(ctx context.Context) {
 	if port == 0 {
 		target = config.DefaultAmneziaWGPort
 	}
-	var confirm bool
-	cForm := huh.NewForm(
-		huh.NewGroup(
-			huh.NewConfirm().
-				Title(fmt.Sprintf("Change the AmneziaWG UDP port to %d? Every issued wireguard:// link carries the old port and dies.", target)).
-				Value(&confirm),
-		),
-	)
-	if err := cForm.Run(); err != nil || !confirm {
+	if !confirm(fmt.Sprintf("Change the AmneziaWG UDP port to %d? Every issued wireguard:// link carries the old port and dies.", target)) {
 		return
 	}
 
@@ -543,16 +581,19 @@ func (m *Menu) setAmneziaWGPort(ctx context.Context) {
 	}
 	if port == 0 {
 		fmt.Printf("\nAmneziaWG port reset to the default %d; configs rebuilt.\n", config.DefaultAmneziaWGPort)
-		fmt.Printf("Apply it on the host: %s\n", config.HostApplyCommand(m.current()))
+		m.printHostHint("Apply it on the host")
 		return
 	}
 	fmt.Printf("\nAmneziaWG port set to %d; configs rebuilt.\n", port)
-	fmt.Printf("Open it on the host: %s\n", config.HostApplyCommand(m.current()))
+	m.printHostHint("Open it on the host")
 	fmt.Println("wireguard:// links already issued carry the old port and must be re-issued.")
 }
 
 func (m *Menu) setTLSPort(ctx context.Context) {
-	s := m.current()
+	s, ok := m.settings()
+	if !ok {
+		return
+	}
 	current := s.ExternalTLSPort()
 	fmt.Printf("\nCurrent external TLS port: %d (default %d)\n", current, config.DefaultTLSPort)
 
@@ -571,15 +612,7 @@ func (m *Menu) setTLSPort(ctx context.Context) {
 	if port == 0 {
 		target = config.DefaultTLSPort
 	}
-	var confirm bool
-	cForm := huh.NewForm(
-		huh.NewGroup(
-			huh.NewConfirm().
-				Title(fmt.Sprintf("Change the external TLS port to %d? Refresh client subscriptions and Telegram links to use it.", target)).
-				Value(&confirm),
-		),
-	)
-	if err := cForm.Run(); err != nil || !confirm {
+	if !confirm(fmt.Sprintf("Change the external TLS port to %d? Refresh client subscriptions and Telegram links to use it.", target)) {
 		return
 	}
 
@@ -590,28 +623,24 @@ func (m *Menu) setTLSPort(ctx context.Context) {
 	}
 	if applied == config.DefaultTLSPort {
 		fmt.Printf("\nExternal TLS port reset to %d; subscriptions rebuilt.\n", applied)
-		fmt.Printf("Apply it on the host: %s\n", config.HostApplyCommand(m.current()))
+		m.printHostHint("Apply it on the host")
 		return
 	}
 	fmt.Printf("\nExternal TLS port set to %d; subscriptions rebuilt.\n", applied)
-	fmt.Printf("Open and redirect it on the host: %s\n", config.HostApplyCommand(m.current()))
+	m.printHostHint("Open and redirect it on the host")
 }
 
 func (m *Menu) toggleWebProxy(ctx context.Context) {
-	enabled := m.current().WebProxyEnabled()
+	s, ok := m.settings()
+	if !ok {
+		return
+	}
+	enabled := s.WebProxyEnabled()
 	action := "Disable"
 	if !enabled {
 		action = "Enable"
 	}
-	var confirm bool
-	cForm := huh.NewForm(
-		huh.NewGroup(
-			huh.NewConfirm().
-				Title(fmt.Sprintf("%s Telegram Web Proxy (tproxy-server + mtproto-proxy)?", action)).
-				Value(&confirm),
-		),
-	)
-	if err := cForm.Run(); err != nil || !confirm {
+	if !confirm(fmt.Sprintf("%s Telegram Web Proxy (tproxy-server + mtproto-proxy)?", action)) {
 		return
 	}
 	if err := m.node.SetWebProxyEnabled(ctx, !enabled); err != nil {
