@@ -177,7 +177,7 @@ func TestTelegramRouteWARPExit(t *testing.T) {
 		}
 	})
 
-	t.Run("on bypasses WARP for telegram CIDRs, domains, and cascaded webproxy", func(t *testing.T) {
+	t.Run("on bypasses WARP for telegram CIDRs and domains; loopback 2398 requires extra secrets", func(t *testing.T) {
 		s := base
 		s.TelegramRoute = true
 		raw, err := singbox.GenerateConfig(s, nil, singbox.RenderOptions{})
@@ -196,8 +196,21 @@ func TestTelegramRouteWARPExit(t *testing.T) {
 		if cfg.Route.Final != "warp" {
 			t.Fatalf("final = %q, want warp", cfg.Route.Final)
 		}
-		var hasLoopback, hasCIDR, hasDomain bool
-		for _, r := range cfg.Route.Rules {
+		var hasLoopback, hasCIDR, hasDomain, hasPrivateReject bool
+		var resolveIdx, rejectIdx, sniffIdx = -1, -1, -1
+		for i, r := range cfg.Route.Rules {
+			if r["action"] == "resolve" && resolveIdx < 0 {
+				resolveIdx = i
+			}
+			if r["ip_is_private"] == true && r["action"] == "reject" {
+				hasPrivateReject = true
+				if rejectIdx < 0 {
+					rejectIdx = i
+				}
+			}
+			if r["action"] == "sniff" && sniffIdx < 0 {
+				sniffIdx = i
+			}
 			if r["outbound"] != "direct" {
 				continue
 			}
@@ -209,8 +222,43 @@ func TestTelegramRouteWARPExit(t *testing.T) {
 				hasDomain = true
 			}
 		}
-		if !hasLoopback || !hasCIDR || !hasDomain {
-			t.Fatalf("missing WARP bypass rules: loopback=%v cidr=%v domain=%v", hasLoopback, hasCIDR, hasDomain)
+		if hasLoopback {
+			t.Fatal("unexpected 127.0.0.1:2398 direct rule without WebProxyExtraSecrets")
+		}
+		if !hasCIDR || !hasDomain || !hasPrivateReject {
+			t.Fatalf("missing WARP rules: cidr=%v domain=%v privateReject=%v", hasCIDR, hasDomain, hasPrivateReject)
+		}
+		if resolveIdx < 0 || rejectIdx <= resolveIdx || sniffIdx <= rejectIdx {
+			t.Fatalf("expected resolve (%d) < private reject (%d) < sniff (%d)", resolveIdx, rejectIdx, sniffIdx)
+		}
+
+		s.WebProxyExtraSecrets = []string{"0123456789abcdef0123456789abcdef"}
+		raw2, err := singbox.GenerateConfig(s, nil, singbox.RenderOptions{})
+		if err != nil {
+			t.Fatalf("GenerateConfig with extra secrets: %v", err)
+		}
+		var cfg2 struct {
+			Route struct {
+				Rules []map[string]any `json:"rules"`
+			} `json:"route"`
+		}
+		if err := json.Unmarshal(raw2, &cfg2); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		loopIdx, rejectIdx2, sniffIdx2 := -1, -1, -1
+		for i, r := range cfg2.Route.Rules {
+			if r["outbound"] == "direct" && r["port"] != nil && r["ip_cidr"] != nil && loopIdx < 0 {
+				loopIdx = i
+			}
+			if r["ip_is_private"] == true && r["action"] == "reject" && rejectIdx2 < 0 {
+				rejectIdx2 = i
+			}
+			if r["action"] == "sniff" && sniffIdx2 < 0 {
+				sniffIdx2 = i
+			}
+		}
+		if loopIdx < 0 || loopIdx >= rejectIdx2 || loopIdx >= sniffIdx2 {
+			t.Fatalf("127.0.0.1:2398 (%d) must precede private reject (%d) and sniff (%d)", loopIdx, rejectIdx2, sniffIdx2)
 		}
 	})
 
