@@ -7,9 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"time"
@@ -24,7 +24,7 @@ import (
 	"github.com/rawizhere/uncut-core/internal/updater"
 )
 
-// DaemonAddr is the daemon's loopback control and probe listener.
+// DaemonAddr is the daemon's read-only loopback health listener.
 const DaemonAddr = "127.0.0.1:8088"
 
 // Reloader notifies the daemon to rebuild configs and optionally restart named child processes.
@@ -33,17 +33,18 @@ type Reloader interface {
 	ForceReload(ctx context.Context) error
 }
 
-type httpReloader struct{}
+// socketReloader posts to the daemon's private control socket.
+type socketReloader struct{ path string }
 
-func (httpReloader) Reload(ctx context.Context, restart ...string) error {
-	return requestReload(ctx, false, restart)
+func (r socketReloader) Reload(ctx context.Context, restart ...string) error {
+	return r.request(ctx, false, restart)
 }
 
-func (httpReloader) ForceReload(ctx context.Context) error {
-	return requestReload(ctx, true, nil)
+func (r socketReloader) ForceReload(ctx context.Context) error {
+	return r.request(ctx, true, nil)
 }
 
-func requestReload(ctx context.Context, force bool, restart []string) error {
+func (r socketReloader) request(ctx context.Context, force bool, restart []string) error {
 	q := url.Values{}
 	if force {
 		q.Set("force", "1")
@@ -51,7 +52,7 @@ func requestReload(ctx context.Context, force bool, restart []string) error {
 	if len(restart) > 0 {
 		q.Set("restart", strings.Join(restart, ","))
 	}
-	u := "http://" + DaemonAddr + "/reload"
+	u := "http://daemon/reload"
 	if enc := q.Encode(); enc != "" {
 		u += "?" + enc
 	}
@@ -59,8 +60,18 @@ func requestReload(ctx context.Context, force bool, restart []string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := (&http.Client{Timeout: 90 * time.Second}).Do(req)
+	transport := &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", r.path)
+		},
+	}
+	resp, err := (&http.Client{Timeout: reloadTimeout, Transport: transport}).Do(req)
 	if err != nil {
+		var op *net.OpError
+		if !errors.As(err, &op) || op.Op != "dial" {
+			return fmt.Errorf("the daemon did not confirm the change, saved settings stay saved; check raw doctor: %w", err)
+		}
 		return fmt.Errorf("daemon not reachable, the change is saved and applies on its next start: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -78,9 +89,9 @@ type Node struct {
 	reloader Reloader
 }
 
-// New creates a Node using the HTTP daemon reloader unless a custom Reloader is supplied.
+// New creates a Node using the control socket reloader unless a custom Reloader is supplied.
 func New(store *db.Store, opts setup.Options, reloader ...Reloader) *Node {
-	var r Reloader = httpReloader{}
+	var r Reloader = socketReloader{path: controlSocket(opts)}
 	if len(reloader) > 0 && reloader[0] != nil {
 		r = reloader[0]
 	}
@@ -179,14 +190,13 @@ func (n *Node) SetMTProtoTLSDomain(ctx context.Context, domain string) (string, 
 	if err != nil {
 		return "", err
 	}
-	if err := config.ValidateSNIPair(settings.Domain, settings.RealityServerName, domain); err != nil {
+	if err := config.ValidateHostname(domain); err != nil {
 		return "", err
 	}
-	ips, lookupErr := net.LookupIP(domain)
-	if lookupErr != nil || len(ips) == 0 {
-		return "", fmt.Errorf("tls domain %q does not resolve: %w", domain, lookupErr)
+	if err := config.ValidateSNIPair(settings.Domain, settings.Transport.RealityServerName, domain); err != nil {
+		return "", err
 	}
-	conn, dialErr := net.DialTimeout("tcp", net.JoinHostPort(domain, "443"), 5*time.Second)
+	conn, dialErr := (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(domain, "443"))
 	if dialErr != nil {
 		return "", fmt.Errorf("tls domain %q is not reachable on 443 from here: %w", domain, dialErr)
 	}
@@ -233,6 +243,10 @@ func (n *Node) SetRealitySNI(ctx context.Context, host string) (string, error) {
 func (n *Node) SyncIP(ctx context.Context, forceIP string) (string, error) {
 	var newIP string
 	if forceIP != "" {
+		addr, err := netip.ParseAddr(forceIP)
+		if err != nil || !addr.Is4() || addr.IsUnspecified() {
+			return "", fmt.Errorf("%q is not an IPv4 address", forceIP)
+		}
 		if err := n.store.SetSetting(config.KeyServerIP, forceIP); err != nil {
 			return "", err
 		}
@@ -265,27 +279,26 @@ func (n *Node) RenewCert(ctx context.Context) error {
 	return n.reloader.Reload(ctx)
 }
 
-// ChangeDomain stores the new fqdn, requests a certificate, and rebuilds configs.
+// ChangeDomain obtains a certificate for the new domain first, so a failed issuance leaves the working domain in place.
 func (n *Node) ChangeDomain(ctx context.Context, newDomain string) error {
 	newDomain = strings.TrimSpace(strings.ToLower(newDomain))
-	if newDomain == "" {
-		return errors.New("domain cannot be empty")
+	if err := config.ValidateHostname(newDomain); err != nil {
+		return err
 	}
 
 	settings, err := n.LoadSettings()
 	if err != nil {
 		return err
 	}
-	if err := config.ValidateSNIPair(newDomain, settings.RealityServerName, settings.MTProtoTLSDomain); err != nil {
+	if err := config.ValidateSNIPair(newDomain, settings.Transport.RealityServerName, settings.MTProtoTLSDomain); err != nil {
 		return err
+	}
+	mgr := acme.New(newDomain, settings.Email, n.opts.CertsDir(), n.opts.WebRoot)
+	if _, err := mgr.Ensure(); err != nil {
+		return fmt.Errorf("domain not changed, no valid certificate for %s (its DNS must point here, or place your own pair at %s and %s): %w", newDomain, mgr.CertPath(), mgr.KeyPath(), err)
 	}
 	if err := n.store.SetSetting(config.KeyDomain, newDomain); err != nil {
 		return fmt.Errorf("update domain setting: %w", err)
-	}
-
-	mgr := acme.New(newDomain, settings.Email, n.opts.CertsDir(), n.opts.WebRoot)
-	if err := mgr.ForceRenew(); err != nil {
-		slog.Warn("TLS certificate request failed", "error", err)
 	}
 
 	if err := n.reloader.Reload(ctx); err != nil {
@@ -301,7 +314,7 @@ func (n *Node) GetInfo() (*Info, error) {
 		return nil, err
 	}
 
-	clients, err := n.store.GetClients()
+	clients, err := n.store.CountClients(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -324,6 +337,11 @@ func (n *Node) GetInfo() (*Info, error) {
 	}
 
 	dohURL := links.DoHURL(settings)
+	imageVersion := updater.ImageVersion()
+	singboxVersion := imageVersion
+	if updater.SingBoxBin(n.opts.InstallDir) != "sing-box" {
+		singboxVersion = updater.CurrentVersion(n.opts.InstallDir)
+	}
 	return &Info{
 		Version:              config.Version,
 		Tag:                  settings.Tag,
@@ -331,7 +349,7 @@ func (n *Node) GetInfo() (*Info, error) {
 		TLSPort:              tlsPort,
 		TransportRev:         settings.Transport.Rev(),
 		Protocols:            settings.Protocols,
-		Clients:              len(clients),
+		Clients:              clients,
 		CertExpires:          certExpires,
 		Egress:               egressMode(settings),
 		Upstream:             upstreamHost(settings.Upstream),
@@ -343,8 +361,8 @@ func (n *Node) GetInfo() (*Info, error) {
 		WebProxyURL:          webproxyURL,
 		MTProtoTLSDomain:     settings.MTProtoTLSDomain,
 		MTProtoURL:           mtprotoURL,
-		SingBoxVersion:       updater.CurrentVersion(n.opts.InstallDir),
-		SingBoxImageVersion:  updater.ImageVersion(),
+		SingBoxVersion:       singboxVersion,
+		SingBoxImageVersion:  imageVersion,
 		DoHEnabled:           settings.DoHEnabled(),
 		DohURL:               dohURL,
 	}, nil
@@ -357,7 +375,7 @@ func (n *Node) RotatePaths(ctx context.Context) (string, error) {
 		return "", err
 	}
 	t := transport.Generate()
-	t.RealityServerName = settings.RealityServerName
+	t.RealityServerName = settings.Transport.RealityServerName
 	if err := setup.SaveTransport(n.store, t); err != nil {
 		return "", err
 	}
@@ -493,13 +511,12 @@ func (n *Node) SetHysteria2HopPorts(ctx context.Context, hopRange string) (strin
 	if err != nil {
 		return "", err
 	}
-	value := config.Hysteria2HopPortsDefault
-	if strings.TrimSpace(hopRange) != "" {
-		validated, err := config.ParseAndValidateHopPorts(hopRange, settings.AmneziaWGPort())
-		if err != nil {
-			return "", err
-		}
-		value = validated
+	if strings.TrimSpace(hopRange) == "" {
+		hopRange = config.Hysteria2HopPortsDefault
+	}
+	value, err := config.ParseAndValidateHopPorts(hopRange, settings.AmneziaWGPort())
+	if err != nil {
+		return "", err
 	}
 	if err := n.store.SetSetting(config.KeyHysteria2HopPorts, value); err != nil {
 		return "", fmt.Errorf("save hysteria2 hop ports: %w", err)

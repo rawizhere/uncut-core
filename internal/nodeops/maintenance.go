@@ -2,13 +2,12 @@ package nodeops
 
 import (
 	"context"
-	"crypto/tls"
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"time"
 
-	"github.com/rawizhere/uncut-core/internal/config"
+	"github.com/rawizhere/uncut-core/internal/acme"
 	"github.com/rawizhere/uncut-core/internal/updater"
 )
 
@@ -18,50 +17,50 @@ func (n *Node) SetCert(ctx context.Context, certData, keyData []byte) (string, e
 	if err != nil {
 		return "", err
 	}
-	pair, err := tls.X509KeyPair(certData, keyData)
-	if err != nil {
-		return "", fmt.Errorf("certificate and key do not form a pair: %w", err)
-	}
-	if err := pair.Leaf.VerifyHostname(settings.Domain); err != nil {
-		return "", fmt.Errorf("certificate does not cover %s: %w", settings.Domain, err)
-	}
-
-	certPath, keyPath := config.CertPaths(n.opts.InstallDir, settings.Domain)
-	if err := os.MkdirAll(filepath.Dir(certPath), 0o755); err != nil {
-		return "", err
-	}
-	if err := config.WriteFileAtomic(certPath, certData, 0o644); err != nil {
-		return "", err
-	}
-	if err := config.WriteFileAtomic(keyPath, keyData, 0o600); err != nil {
-		return "", err
+	mgr := acme.New(settings.Domain, settings.Email, n.opts.CertsDir(), n.opts.WebRoot)
+	if err := mgr.Install(certData, keyData); err != nil {
+		return "", fmt.Errorf("install certificate for %s: %w", settings.Domain, err)
 	}
 	return settings.Domain, n.reloader.Reload(ctx)
 }
 
-// SwitchSingbox installs a sing-box release and restarts the child; installed is true even if daemon reload fails.
-func (n *Node) SwitchSingbox(ctx context.Context, version string) (bool, error) {
+// SwitchSingbox installs a sing-box release and restarts the child; a failed switch puts the previous binary back.
+func (n *Node) SwitchSingbox(ctx context.Context, version string) error {
 	if err := updater.InstallSingboxVersion(ctx, version, filepath.Join(n.opts.InstallDir, "bin", "sing-box")); err != nil {
+		return err
+	}
+	return n.finishSwitch(ctx)
+}
+
+// ResetSingbox removes the volume sing-box override and restarts onto the image binary; false means there was no override.
+func (n *Node) ResetSingbox(ctx context.Context) (bool, error) {
+	removed, err := updater.ResetToImage(n.opts.InstallDir)
+	if err != nil || !removed {
 		return false, err
 	}
-	if err := n.reloader.Reload(ctx, "sing-box"); err != nil {
-		return true, err
+	if err := n.finishSwitch(ctx); err != nil {
+		return false, err
 	}
 	return true, nil
 }
 
-// ResetSingbox removes the volume sing-box override and restarts onto the image binary.
-func (n *Node) ResetSingbox(ctx context.Context) (bool, error) {
-	removed, err := updater.ResetToImage(n.opts.InstallDir)
-	if err != nil {
-		return false, err
-	}
-	if removed {
-		if err := n.reloader.Reload(ctx, "sing-box"); err != nil {
-			return true, err
+func (n *Node) finishSwitch(ctx context.Context) error {
+	err := n.reloader.Reload(ctx, "sing-box")
+	if err == nil {
+		if err := updater.FinishSwitch(n.opts.InstallDir, true); err != nil {
+			return fmt.Errorf("sing-box switched, but the old binary was not cleaned up: %w", err)
 		}
+		return nil
 	}
-	return removed, nil
+	err = fmt.Errorf("sing-box not switched: %w", err)
+	if undo := updater.FinishSwitch(n.opts.InstallDir, false); undo != nil {
+		return errors.Join(err, fmt.Errorf("put the previous binary back: %w", undo))
+	}
+	// Ctrl+C must not leave the child running a binary that is no longer on disk.
+	if undo := n.reloader.Reload(context.WithoutCancel(ctx), "sing-box"); undo != nil {
+		return errors.Join(err, fmt.Errorf("restart the previous binary: %w", undo))
+	}
+	return err
 }
 
 // ExportBackup snapshots the database to backup_<timestamp>.db in the data directory.

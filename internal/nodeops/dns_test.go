@@ -5,8 +5,10 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/rawizhere/uncut-core/internal/config"
 	"github.com/rawizhere/uncut-core/internal/db"
 	"github.com/rawizhere/uncut-core/internal/setup"
+	"github.com/rawizhere/uncut-core/internal/transport"
 )
 
 type stubReloader struct {
@@ -33,7 +35,14 @@ func newTestNode(t *testing.T) (*Node, *db.Store, *stubReloader) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
-	if err := store.SetSetting("domain", "node.example.com"); err != nil {
+	if err := store.SetSettings(map[string]string{
+		config.KeyDomain:            "node.example.com",
+		config.KeyRealityPrivateKey: "test-private",
+		config.KeyRealityPublicKey:  "test-public",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := setup.SaveTransport(store, transport.Generate()); err != nil {
 		t.Fatal(err)
 	}
 	rel := &stubReloader{}

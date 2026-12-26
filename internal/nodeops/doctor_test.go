@@ -30,7 +30,7 @@ func httpResp(status int, body []byte) *http.Response {
 func TestSubscriptionCheck(t *testing.T) {
 	subsDir := t.TempDir()
 	s := config.Settings{Transport: transport.Generate(), Domain: "example.org"}
-	c := config.Client{Name: "test", SubHash: "token"}
+	c := config.Client{Name: "test", SubHash: strings.Repeat("ab", 16)}
 	snap := setup.Snapshot{Settings: s, Clients: []config.Client{c}}
 	path := filepath.Join(subsDir, c.SubHash)
 	for _, data := range []string{"bad", links.GenerateSubscriptionPayload(c, s)} {
@@ -138,8 +138,9 @@ func TestDoctorHostChecks(t *testing.T) {
 	}
 
 	// Dual-stack UDP 443 (0x01BB) in /proc/net/udp6.
-	if !env.udpListens("443") || env.udpListens("45820") {
-		t.Fatal("unexpected udpListens result")
+	udp := env.udpPorts()
+	if !udp[443] || udp[45820] {
+		t.Fatalf("unexpected UDP ports: %v", udp)
 	}
 
 	// Kernel buffers: rmem passes, wmem fails, bbr passes.
@@ -159,6 +160,19 @@ func TestDoctorHostChecks(t *testing.T) {
 		t.Fatalf("unexpected DNS checks: %+v", dnsChecks)
 	}
 
+	// Every record counts: one stale A answer or an empty answer fails.
+	for _, answer := range [][]net.IP{{}, {net.ParseIP("203.0.113.10"), net.ParseIP("198.51.100.1")}} {
+		env.lookupIP = func(_ context.Context, network, _ string) ([]net.IP, error) {
+			if network == "ip6" {
+				return nil, nil
+			}
+			return answer, nil
+		}
+		if got := env.checkDNS(ctx, config.Settings{Domain: "node.example.com", IP: "203.0.113.10"}); len(got) != 1 || got[0].Pass {
+			t.Fatalf("answer %v: %+v", answer, got)
+		}
+	}
+
 	// Daemon & Hysteria masquerade pass.
 	if got := env.checkDaemon(ctx); !got.Pass {
 		t.Fatalf("expected daemon pass: %+v", got)
@@ -175,10 +189,10 @@ func TestDoctorHostChecks(t *testing.T) {
 	}
 
 	// checkPorts skips 443/udp when Hysteria2 is disabled and checks it when enabled.
-	if got := env.checkPorts(config.Settings{Protocols: []string{string(config.ProtoVLESSWS)}}); len(got) != 2 {
+	if got := env.checkPorts(config.Settings{Protocols: []string{string(config.ProtoVLESSWS)}}, udp); len(got) != 2 {
 		t.Fatalf("expected 2 TCP port checks without hysteria2, got %+v", got)
 	}
-	if got := env.checkPorts(hy2Settings); len(got) != 3 || !got[2].Pass {
+	if got := env.checkPorts(hy2Settings, udp); len(got) != 3 || !got[2].Pass {
 		t.Fatalf("expected 3 port checks with hysteria2, got %+v", got)
 	}
 

@@ -2,6 +2,7 @@ package supervisor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -27,21 +28,33 @@ type ProcessSpec struct {
 	ProbeAddr string
 }
 
-type ManagedProcess struct {
-	Spec       ProcessSpec
-	Cmd        *exec.Cmd
-	Running    bool
-	restarting bool
-	done       chan struct{}
-	Started    time.Time
-	Backoff    time.Duration
-	// ProbeFails: consecutive failed liveness probes; at 3 the process is killed so the monitor restarts it.
-	ProbeFails int
+const (
+	restartGrace   = 10 * time.Second
+	shutdownGrace  = 5 * time.Second
+	restartTimeout = 20 * time.Second
+	maxBackoff     = 30 * time.Second
+	stableUptime   = 30 * time.Second
+	maxProbeFails  = 3
+)
+
+// process is one supervised child; its run goroutine is the only code that starts, waits on or stops it.
+type process struct {
+	spec       ProcessSpec
+	launched   bool
+	running    bool
+	generation uint64
+	probeFails int
+	proc       *os.Process
+	started    time.Time
+	stop       context.CancelFunc
+	stopping   <-chan struct{}
+	restarts   chan chan error
+	finished   chan struct{}
 }
 
 type Supervisor struct {
 	mu        sync.Mutex
-	processes map[string]*ManagedProcess
+	processes map[string]*process
 	ctx       context.Context
 	cancel    context.CancelFunc
 }
@@ -49,7 +62,7 @@ type Supervisor struct {
 func New() *Supervisor {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Supervisor{
-		processes: make(map[string]*ManagedProcess),
+		processes: make(map[string]*process),
 		ctx:       ctx,
 		cancel:    cancel,
 	}
@@ -57,181 +70,273 @@ func New() *Supervisor {
 	return s
 }
 
+// AddProcess registers spec without starting it; an already registered name keeps its process.
 func (s *Supervisor) AddProcess(spec ProcessSpec) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.processes[spec.Name] = &ManagedProcess{
-		Spec: spec,
+	if _, ok := s.processes[spec.Name]; !ok {
+		s.processes[spec.Name] = s.newProcess(spec)
 	}
 }
 
+func (s *Supervisor) newProcess(spec ProcessSpec) *process {
+	ctx, cancel := context.WithCancel(s.ctx)
+	return &process{
+		spec:     spec,
+		stop:     cancel,
+		stopping: ctx.Done(),
+		restarts: make(chan chan error),
+		finished: make(chan struct{}),
+	}
+}
+
+// StartAll starts every registered process that was not started yet; failed starts retry in the background.
 func (s *Supervisor) StartAll() {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	for name, mp := range s.processes {
-		if mp.Running {
-			continue
+	var names []string
+	for name, p := range s.processes {
+		if !p.launched {
+			names = append(names, name)
 		}
-		s.startProcess(name, mp)
+	}
+	s.mu.Unlock()
+	for _, name := range names {
+		_ = s.launch(name)
 	}
 }
 
-func (s *Supervisor) startProcess(name string, mp *ManagedProcess) {
-	// One live process per ManagedProcess: a blind start here spawns a duplicate that dies on a busy bind and restarts forever.
-	if mp.Running || s.ctx.Err() != nil {
-		return
+// launch starts the lifecycle goroutine of a registered process and returns the result of its first start.
+func (s *Supervisor) launch(name string) error {
+	s.mu.Lock()
+	p, ok := s.processes[name]
+	if !ok || p.launched || s.ctx.Err() != nil {
+		s.mu.Unlock()
+		return nil
 	}
-	cmd := exec.CommandContext(s.ctx, mp.Spec.Command, mp.Spec.Args...)
-	// Stop is SIGTERM, not CommandContext's default SIGKILL; the grace stays under docker's own 10s kill.
-	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
-	cmd.WaitDelay = 5 * time.Second
-	if mp.Spec.Dir != "" {
-		cmd.Dir = mp.Spec.Dir
-	}
-	if len(mp.Spec.Env) > 0 {
-		cmd.Env = append(os.Environ(), mp.Spec.Env...)
-	}
+	p.launched = true
+	s.mu.Unlock()
+	first := make(chan error, 1)
+	go s.run(name, p, first)
+	return <-first
+}
 
-	stdoutW := io.Writer(os.Stdout)
-	stderrW := io.Writer(os.Stderr)
+// run owns one process: start, wait for exit, back off, start again. A failed start takes the same retry path as a crash.
+func (s *Supervisor) run(name string, p *process, reply chan error) {
+	defer close(p.finished)
+	var backoff time.Duration
+	for {
+		exit, err := s.start(p)
+		if reply != nil {
+			reply <- err
+			reply = nil
+		}
+		if err != nil {
+			slog.Error("Failed to start process", "process", name, "error", err)
+		} else {
+			select {
+			case <-exit:
+			case reply = <-p.restarts:
+				slog.Info("Restarting process", "process", name)
+				s.terminate(p, exit)
+				backoff = 0
+				continue
+			case <-p.stopping:
+				s.terminate(p, exit)
+				slog.Info("Managed process stopped", "process", name)
+				return
+			}
+			if time.Since(p.started) > stableUptime {
+				backoff = 0
+			}
+		}
 
-	// Opened per start, closed by the monitor after Wait: a crash loop would otherwise leak one fd per restart.
-	var logFile *os.File
-	if mp.Spec.LogPath != "" {
-		_ = os.MkdirAll(filepath.Dir(mp.Spec.LogPath), 0o755)
-		if f, err := os.OpenFile(mp.Spec.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640); err == nil {
-			logFile = f
-			stdoutW = io.MultiWriter(os.Stdout, f)
-			stderrW = io.MultiWriter(os.Stderr, f)
+		backoff = min(max(backoff*2, time.Second), maxBackoff)
+		slog.Warn("Managed process is down, starting again", "process", name, "backoff", backoff)
+		select {
+		case <-time.After(backoff):
+		case reply = <-p.restarts:
+			backoff = 0
+		case <-p.stopping:
+			return
 		}
 	}
+}
 
-	cmd.Stdout = stdoutW
-	cmd.Stderr = stderrW
+// start spawns the current spec; the returned channel closes once the child is reaped and marked down.
+func (s *Supervisor) start(p *process) (<-chan struct{}, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	select {
+	case <-p.stopping:
+		return nil, errors.New("process removed or supervisor stopped")
+	default:
+	}
+	spec := p.spec
+	cmd := exec.Command(spec.Command, spec.Args...)
+	// Bounds Wait when a grandchild keeps the output pipes open after the child exits.
+	cmd.WaitDelay = 2 * time.Second
+	cmd.Dir = spec.Dir
+	if len(spec.Env) > 0 {
+		cmd.Env = append(os.Environ(), spec.Env...)
+	}
+
+	cmd.Stdout = io.Writer(os.Stdout)
+	cmd.Stderr = io.Writer(os.Stderr)
+
+	// Opened per start and closed after Wait: a crash loop would otherwise leak one fd per restart.
+	var logFile *os.File
+	if spec.LogPath != "" {
+		_ = os.MkdirAll(filepath.Dir(spec.LogPath), 0o755)
+		if f, err := os.OpenFile(spec.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o640); err == nil {
+			logFile = f
+			cmd.Stdout = io.MultiWriter(os.Stdout, f)
+			cmd.Stderr = io.MultiWriter(os.Stderr, f)
+		}
+	}
 
 	if err := cmd.Start(); err != nil {
 		if logFile != nil {
 			_ = logFile.Close()
 		}
-		slog.Error("Failed to start process", "process", name, "error", err)
-		return
+		return nil, fmt.Errorf("start %s: %w", spec.Name, err)
 	}
 
-	done := make(chan struct{})
-	mp.Cmd = cmd
-	mp.Running = true
-	mp.done = done
-	mp.ProbeFails = 0
-	mp.Started = time.Now()
-	slog.Info("Started managed process", "process", name, "pid", cmd.Process.Pid)
+	p.proc = cmd.Process
+	p.running = true
+	p.generation++
+	p.probeFails = 0
+	p.started = time.Now()
+	slog.Info("Started managed process", "process", spec.Name, "pid", cmd.Process.Pid)
 
-	// The monitor waits on ITS OWN cmd exactly once, then hands the restart to startProcess: looping Wait on the reaped cmd cascades duplicate starts.
-	cmdLocal := cmd
-	go func(n string, proc *ManagedProcess) {
-		_ = cmdLocal.Wait()
+	exit := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
 		if logFile != nil {
 			_ = logFile.Close()
 		}
 		s.mu.Lock()
-		proc.Running = false
-		close(done)
-		restarting := proc.restarting
-		stopped := s.ctx.Err() != nil || restarting
-		if time.Since(proc.Started) > 30*time.Second {
-			proc.Backoff = 0
-		}
-		// Starts at 1s: a zero backoff doubles to zero and a crash loop spins hot.
-		proc.Backoff = min(max(proc.Backoff*2, time.Second), 30*time.Second)
-		backoff := proc.Backoff
+		p.running = false
 		s.mu.Unlock()
+		close(exit)
+	}()
+	return exit, nil
+}
 
-		if stopped {
-			if !restarting {
-				slog.Info("Managed process stopped", "process", n)
-			}
-			return
-		}
-
-		slog.Warn("Managed process crashed, restarting...", "process", n, "backoff", backoff)
+// terminate sends SIGTERM, then SIGKILL after the grace; daemon shutdown shortens the grace to stay under docker's 10s kill.
+func (s *Supervisor) terminate(p *process, exit <-chan struct{}) {
+	_ = p.proc.Signal(syscall.SIGTERM)
+	select {
+	case <-exit:
+		return
+	case <-time.After(restartGrace):
+	case <-s.ctx.Done():
 		select {
-		case <-s.ctx.Done():
+		case <-exit:
 			return
-		case <-time.After(backoff):
+		case <-time.After(shutdownGrace):
 		}
+	}
+	_ = p.proc.Kill()
+	<-exit
+}
 
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		if s.ctx.Err() != nil || s.processes[n] != proc || proc.restarting {
-			return
-		}
-		s.startProcess(n, proc)
-	}(name, mp)
+func sameSpec(a, b ProcessSpec) bool {
+	return a.Command == b.Command && slices.Equal(a.Args, b.Args) && slices.Equal(a.Env, b.Env) &&
+		a.Dir == b.Dir && a.LogPath == b.LogPath && a.ProbeAddr == b.ProbeAddr
 }
 
 // Respec replaces a registered process's spec for its next start and reports whether it changed; the caller restarts it.
 func (s *Supervisor) Respec(spec ProcessSpec) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	mp, ok := s.processes[spec.Name]
-	if !ok {
+	p, ok := s.processes[spec.Name]
+	if !ok || sameSpec(p.spec, spec) {
 		return false
 	}
-	cur := mp.Spec
-	if cur.Command == spec.Command && slices.Equal(cur.Args, spec.Args) && slices.Equal(cur.Env, spec.Env) &&
-		cur.Dir == spec.Dir && cur.LogPath == spec.LogPath && cur.ProbeAddr == spec.ProbeAddr {
-		return false
-	}
-	mp.Spec = spec
+	p.spec = spec
 	return true
 }
 
-// EnsureProcess registers and starts spec if absent; if already present, it updates the spec and reports whether a restart is needed.
+// EnsureProcess starts spec if absent; if already present, it updates the spec and reports whether a restart is needed.
 func (s *Supervisor) EnsureProcess(spec ProcessSpec) bool {
 	s.mu.Lock()
-	if _, ok := s.processes[spec.Name]; !ok {
-		mp := &ManagedProcess{
-			Spec:    spec,
-			Backoff: time.Second,
-		}
-		s.processes[spec.Name] = mp
-		s.startProcess(spec.Name, mp)
-		s.mu.Unlock()
-		return false
-	}
+	_, ok := s.processes[spec.Name]
 	s.mu.Unlock()
-	return s.Respec(spec)
+	if ok {
+		return s.Respec(spec)
+	}
+	s.AddProcess(spec)
+	_ = s.launch(spec.Name)
+	return false
 }
 
-// RemoveProcess stops a registered process (if running) and removes it from supervision so /healthz and crash-restarts no longer track it.
-func (s *Supervisor) RemoveProcess(name string) {
+// Reconcile makes specs the exact set of managed processes and returns the names it started or restarted.
+func (s *Supervisor) Reconcile(ctx context.Context, specs []ProcessSpec, restart ...string) ([]string, error) {
+	want := make(map[string]bool, len(specs))
+	for _, spec := range specs {
+		want[spec.Name] = true
+	}
 	s.mu.Lock()
-	mp, ok := s.processes[name]
-	if !ok {
-		s.mu.Unlock()
-		return
+	var gone []string
+	known := make(map[string]bool, len(s.processes))
+	for name, p := range s.processes {
+		known[name] = p.launched
+		if !want[name] {
+			gone = append(gone, name)
+		}
 	}
-	mp.restarting = true
-	done := mp.done
-	var proc *os.Process
-	if mp.Running && mp.Cmd != nil && mp.Cmd.Process != nil {
-		proc = mp.Cmd.Process
-		slog.Info("Stopping removed process", "process", name, "pid", proc.Pid)
-		_ = proc.Signal(syscall.SIGTERM)
-	}
-	delete(s.processes, name)
 	s.mu.Unlock()
 
-	if proc != nil && done != nil {
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			_ = proc.Kill()
-			select {
-			case <-done:
-			case <-time.After(2 * time.Second):
-			}
+	var errs []error
+	for _, name := range gone {
+		errs = append(errs, s.Remove(ctx, name))
+	}
+	var moved []string
+	for _, spec := range specs {
+		changed := s.Respec(spec)
+		var err error
+		switch {
+		case !known[spec.Name]:
+			s.AddProcess(spec)
+			err = s.launch(spec.Name)
+		case changed || slices.Contains(restart, spec.Name):
+			err = s.Restart(ctx, spec.Name)
+		default:
+			continue
 		}
+		moved = append(moved, spec.Name)
+		errs = append(errs, err)
+	}
+	return moved, errors.Join(errs...)
+}
+
+// RemoveProcess is Remove with the default stop timeout.
+func (s *Supervisor) RemoveProcess(name string) {
+	ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+	defer cancel()
+	if err := s.Remove(ctx, name); err != nil {
+		slog.Warn("Removed process is still stopping", "process", name, "error", err)
+	}
+}
+
+// Remove drops a process from supervision and waits for its exit until ctx ends.
+func (s *Supervisor) Remove(ctx context.Context, name string) error {
+	s.mu.Lock()
+	p, ok := s.processes[name]
+	if ok {
+		delete(s.processes, name)
+		p.stop()
+	}
+	launched := ok && p.launched
+	s.mu.Unlock()
+	if !launched {
+		return nil
+	}
+	select {
+	case <-p.finished:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("stop %s: %w", name, ctx.Err())
 	}
 }
 
@@ -239,64 +344,50 @@ func (s *Supervisor) RemoveProcess(name string) {
 func (s *Supervisor) SignalProcess(name string, sig os.Signal) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	mp, ok := s.processes[name]
-
-	if !ok || !mp.Running || mp.Cmd == nil || mp.Cmd.Process == nil {
+	p, ok := s.processes[name]
+	if !ok || !p.running {
 		return fmt.Errorf("%s is not running", name)
 	}
-
-	slog.Info("Signaling managed process", "process", name, "signal", sig.String(), "pid", mp.Cmd.Process.Pid)
-	return mp.Cmd.Process.Signal(sig)
+	slog.Info("Signaling managed process", "process", name, "signal", sig.String(), "pid", p.proc.Pid)
+	return p.proc.Signal(sig)
 }
 
+// RestartProcess is Restart with the default timeout.
 func (s *Supervisor) RestartProcess(name string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), restartTimeout)
+	defer cancel()
+	return s.Restart(ctx, name)
+}
+
+// Restart stops and starts one process and returns the start result; concurrent calls queue on the process and each gets its own restart.
+func (s *Supervisor) Restart(ctx context.Context, name string) error {
 	s.mu.Lock()
-	mp, ok := s.processes[name]
+	p, ok := s.processes[name]
+	launched := ok && p.launched
+	s.mu.Unlock()
 	if !ok {
-		s.mu.Unlock()
 		return fmt.Errorf("process %s not registered", name)
 	}
-
-	mp.restarting = true
-	done := mp.done
-	var proc *os.Process
-	if mp.Running && mp.Cmd != nil && mp.Cmd.Process != nil {
-		proc = mp.Cmd.Process
-		slog.Info("Restarting process", "process", name, "pid", proc.Pid)
-		_ = proc.Signal(syscall.SIGTERM)
+	if !launched {
+		return s.launch(name)
 	}
-	s.mu.Unlock()
-
-	// Wait on the monitor's done channel rather than polling mp.Running (polling raced an immediate crash-restart); SIGKILL if graceful stop hangs.
-	if proc != nil && done != nil {
-		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			_ = proc.Kill()
-			select {
-			case <-done:
-			case <-time.After(2 * time.Second):
-			}
-		}
-	}
-
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	mp.restarting = false
-	if s.ctx.Err() != nil || s.processes[name] != mp {
+	reply := make(chan error, 1)
+	select {
+	case p.restarts <- reply:
+	case <-p.finished:
 		return fmt.Errorf("process %s removed or supervisor stopped", name)
+	case <-ctx.Done():
+		return fmt.Errorf("restart %s: %w", name, ctx.Err())
 	}
-	if mp.Running {
-		return fmt.Errorf("process %s did not exit", name)
+	select {
+	case err := <-reply:
+		return err
+	case <-ctx.Done():
+		return fmt.Errorf("restart %s: %w", name, ctx.Err())
 	}
-	s.startProcess(name, mp)
-	if !mp.Running {
-		return fmt.Errorf("failed to start %s", name)
-	}
-	return nil
 }
 
-// watchProbes kills processes that stopped serving: restart-on-exit cannot see a hung process, a TLS handshake can.
+// watchProbes kills processes that stopped accepting TCP connections: restart-on-exit cannot see a hung process.
 func (s *Supervisor) watchProbes() {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
@@ -308,16 +399,16 @@ func (s *Supervisor) watchProbes() {
 		}
 
 		type target struct {
-			name string
-			mp   *ManagedProcess
-			addr string
-			cmd  *exec.Cmd
+			name       string
+			p          *process
+			addr       string
+			generation uint64
 		}
 		s.mu.Lock()
 		var targets []target
-		for name, mp := range s.processes {
-			if mp.Spec.ProbeAddr != "" && mp.Running && mp.Cmd != nil && mp.Cmd.Process != nil {
-				targets = append(targets, target{name, mp, mp.Spec.ProbeAddr, mp.Cmd})
+		for name, p := range s.processes {
+			if p.spec.ProbeAddr != "" && p.running {
+				targets = append(targets, target{name, p, p.spec.ProbeAddr, p.generation})
 			}
 		}
 		s.mu.Unlock()
@@ -325,17 +416,15 @@ func (s *Supervisor) watchProbes() {
 		for _, t := range targets {
 			ok := probeTCP(t.addr)
 			s.mu.Lock()
-			if t.mp.Cmd != t.cmd || t.mp.Spec.ProbeAddr != t.addr || s.processes[t.name] != t.mp {
-				s.mu.Unlock()
-				continue
-			}
-			if ok {
-				t.mp.ProbeFails = 0
-			} else if t.mp.Running && t.mp.ProbeFails < 3 {
-				t.mp.ProbeFails++
-				if t.mp.ProbeFails == 3 {
-					slog.Warn("Liveness probe failed repeatedly, killing process", "process", t.name, "addr", t.mp.Spec.ProbeAddr)
-					_ = t.mp.Cmd.Process.Kill()
+			switch {
+			case !t.p.running || t.p.generation != t.generation || s.processes[t.name] != t.p:
+			case ok:
+				t.p.probeFails = 0
+			case t.p.probeFails < maxProbeFails:
+				t.p.probeFails++
+				if t.p.probeFails == maxProbeFails {
+					slog.Warn("Liveness probe failed repeatedly, killing process", "process", t.name, "addr", t.addr)
+					_ = t.p.proc.Kill()
 				}
 			}
 			s.mu.Unlock()
@@ -343,7 +432,7 @@ func (s *Supervisor) watchProbes() {
 	}
 }
 
-// probeTCP verifies the loopback listener accepts connections without triggering outbound Reality fallback handshakes.
+// probeTCP only checks that the loopback listener accepts a TCP connection; it sends no bytes and starts no TLS handshake.
 func probeTCP(addr string) bool {
 	d := net.Dialer{Timeout: 3 * time.Second}
 	conn, err := d.Dial("tcp", addr)
@@ -354,31 +443,50 @@ func probeTCP(addr string) bool {
 	return true
 }
 
+func (p *process) healthy() bool { return p.running && p.probeFails < maxProbeFails }
+
 func (s *Supervisor) GetStatus() map[string]bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	status := make(map[string]bool)
-	for name, mp := range s.processes {
-		status[name] = mp.Running && mp.ProbeFails < 3
+	status := make(map[string]bool, len(s.processes))
+	for name, p := range s.processes {
+		status[name] = p.healthy()
 	}
 	return status
 }
 
-// StopAll cancels the context, which SIGTERMs every child through its Cancel, and waits for them to exit.
-func (s *Supervisor) StopAll() {
-	s.cancel()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		s.mu.Lock()
-		running := false
-		for _, mp := range s.processes {
-			running = running || mp.Running
+// Generations maps each process to its start count, or 0 while it is down; a changed value means it restarted.
+func (s *Supervisor) Generations() map[string]uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]uint64, len(s.processes))
+	for name, p := range s.processes {
+		out[name] = 0
+		if p.healthy() {
+			out[name] = p.generation
 		}
-		s.mu.Unlock()
-		if !running {
+	}
+	return out
+}
+
+// StopAll stops every child and waits up to 10s for them to exit; the supervisor cannot be reused.
+func (s *Supervisor) StopAll() {
+	s.mu.Lock()
+	s.cancel()
+	var launched []*process
+	for _, p := range s.processes {
+		if p.launched {
+			launched = append(launched, p)
+		}
+	}
+	s.mu.Unlock()
+	deadline := time.After(10 * time.Second)
+	for _, p := range launched {
+		select {
+		case <-p.finished:
+		case <-deadline:
+			slog.Warn("Some processes did not exit in time")
 			return
 		}
-		time.Sleep(50 * time.Millisecond)
 	}
 }
