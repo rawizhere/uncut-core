@@ -390,7 +390,7 @@ func (a *cliApp) qrCmd() *cobra.Command {
 func (a *cliApp) awgConfCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "awg-conf <name|uuid>",
-		Short: "Print a standard AmneziaWG .conf file for routers and native clients",
+		Short: "Print an AmneziaWG 3.1 .conf file for routers and native clients",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name, err := clientName(cmd, args)

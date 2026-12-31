@@ -147,7 +147,7 @@ func GenerateAmneziaWGLink(client config.Client, s config.Settings) string {
 		url.QueryEscape(a.PrivKey), s.Domain, s.AmneziaWGPort(), q.Encode(), encodedLabel(client.Name, "amneziawg", s.Tag))
 }
 
-// GenerateAmneziaWGConf renders a standard AmneziaWG .conf file for routers and native clients.
+// GenerateAmneziaWGConf renders an AmneziaWG 3.1 .conf file for routers and native clients.
 func GenerateAmneziaWGConf(client config.Client, s config.Settings) string {
 	a := client.AWG
 	if a == nil || a.PrivKey == "" {
@@ -172,8 +172,8 @@ func GenerateAmneziaWGConf(client config.Client, s config.Settings) string {
 	fmt.Fprintf(&b, "H3 = %d\n", obfs.H3)
 	fmt.Fprintf(&b, "H4 = %d\n", obfs.H4)
 	if s.AmneziaWGHeaderKey != "" {
-		fmt.Fprintf(&b, "# AmneziaWG 3.1 header_protection_key = %s\n", s.AmneziaWGHeaderKey)
-		fmt.Fprintf(&b, "# AmneziaWG 3.1 content_padding_addition = %s\n", config.AmneziaWGPadding)
+		fmt.Fprintf(&b, "HeaderProtectionKey = %s\n", s.AmneziaWGHeaderKey)
+		fmt.Fprintf(&b, "ContentPaddingAddition = %s\n", config.AmneziaWGPadding)
 	}
 	fmt.Fprintf(&b, "\n[Peer]\n")
 	fmt.Fprintf(&b, "PublicKey = %s\n", s.AmneziaWGPubKey)

@@ -247,7 +247,6 @@ func TestRebuildAllEndToEnd(t *testing.T) {
 		LogDir:             filepath.Join(root, "logs"),
 		NginxConfDir:       filepath.Join(root, "nginx", "conf.d"),
 		NginxStreamConfDir: filepath.Join(root, "nginx", "stream-conf.d"),
-		TProxyPublicDir:    filepath.Join(root, "tproxy-site"),
 		RuleSetDir:         filepath.Join(root, "rules"),
 		CheckSingBox: func(_ context.Context, cfgPath string) error {
 			sbChecks++

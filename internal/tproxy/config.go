@@ -73,7 +73,7 @@ type Config struct {
 	PublicHostname string   `json:"public_hostname"`
 	Listen         string   `json:"listen"`
 	AdminListen    string   `json:"admin_listen"`
-	PublicDir      string   `json:"public_dir"`
+	PublicUpstream string   `json:"public_upstream"`
 	ProfilesFile   string   `json:"profiles_file"`
 	EnablePprof    bool     `json:"enable_pprof"`
 	Limits         Limits   `json:"limits"`
@@ -120,25 +120,6 @@ func defaultTimeouts() Timeouts {
 	}
 }
 
-func ensureSiteIndex(publicDir string) error {
-	if err := os.MkdirAll(publicDir, 0o755); err != nil {
-		return fmt.Errorf("create public dir: %w", err)
-	}
-
-	indexPath := filepath.Join(publicDir, "index.html")
-	if info, err := os.Lstat(indexPath); err == nil {
-		if !info.Mode().IsRegular() {
-			return errors.New("expected a regular site index")
-		}
-		return nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-
-	indexHTML := `<!DOCTYPE html><html><head><meta name="robots" content="noindex"></head><body></body></html>`
-	return config.WriteFileAtomic(indexPath, []byte(indexHTML), 0o644)
-}
-
 // ensureTokenKey provisions a persistent 32-byte key file required by tproxy-server (>= d98eea77) for local carrier token signing.
 func ensureTokenKey(path string) error {
 	if info, err := os.Lstat(path); err == nil {
@@ -168,23 +149,14 @@ func ensureTokenKey(path string) error {
 	return os.Link(f.Name(), path)
 }
 
-// DefaultPublicDir is where the operator-owned public site lives on a node.
-const DefaultPublicDir = "/srv/tproxy-site"
-
 // DefaultBackend is the loopback mtproto-proxy only tproxy itself may reach.
 var DefaultBackend = net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.MTProtoBridge))
 
-// EnsureRuntimeFiles creates the tproxy directory, public site index, and 32-byte token.key on disk.
-func EnsureRuntimeFiles(installDir, publicDir string) error {
+// EnsureRuntimeFiles creates the tproxy directory and 32-byte token.key on disk.
+func EnsureRuntimeFiles(installDir string) error {
 	tproxyDir := filepath.Join(installDir, "tproxy")
 	if err := os.MkdirAll(tproxyDir, 0o700); err != nil {
 		return fmt.Errorf("create tproxy dir: %w", err)
-	}
-	if publicDir == "" {
-		publicDir = DefaultPublicDir
-	}
-	if err := ensureSiteIndex(publicDir); err != nil {
-		return fmt.Errorf("ensure tproxy site index: %w", err)
 	}
 	if err := ensureTokenKey(filepath.Join(tproxyDir, "token.key")); err != nil {
 		return fmt.Errorf("ensure tproxy token key: %w", err)
@@ -193,13 +165,10 @@ func EnsureRuntimeFiles(installDir, publicDir string) error {
 }
 
 // Files renders the tproxy config and profiles by path with no filesystem side effects.
-func Files(installDir, domain, secret, backend, publicDir string) (map[string][]byte, error) {
+func Files(installDir, domain, secret, backend string) (map[string][]byte, error) {
 	tproxyDir := filepath.Join(installDir, "tproxy")
 	if backend == "" {
 		backend = DefaultBackend
-	}
-	if publicDir == "" {
-		publicDir = DefaultPublicDir
 	}
 
 	profilesFile := filepath.Join(tproxyDir, "profiles.json")
@@ -220,7 +189,7 @@ func Files(installDir, domain, secret, backend, publicDir string) (map[string][]
 		PublicHostname: domain,
 		Listen:         net.JoinHostPort("127.0.0.1", config.DefaultTelegramProxyPort),
 		AdminListen:    "127.0.0.1:8081",
-		PublicDir:      publicDir,
+		PublicUpstream: "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(config.Ports.Stock404)),
 		ProfilesFile:   profilesFile,
 		EnablePprof:    false,
 		Limits:         defaultLimits(),

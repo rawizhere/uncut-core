@@ -15,7 +15,6 @@ import (
 	"github.com/rawizhere/uncut-core/internal/links"
 )
 
-// bridgePageMarker: appears in the rendered page, never in the public stub.
 const bridgePageMarker = "tproxy-v1."
 
 const (
@@ -25,7 +24,9 @@ const (
 	backendDialTimeout  = 3 * time.Second
 )
 
-// CheckBridge: a rejection answers 200 with the empty stub either way, so only the node can tell whether the bridge is real.
+var errCapabilityRejected = errors.New("bridge answered 404: capability rejected")
+
+// CheckBridge asks tproxy for the bridge page. A rejected capability looks like any missing page.
 func CheckBridge(ctx context.Context, domain, secret string) error {
 	capability := links.DeriveCapability(domain, secret)
 	if capability == "" {
@@ -40,9 +41,12 @@ func CheckBridge(ctx context.Context, domain, secret string) error {
 		body, err := probeBridge(ctx, domain, target)
 		if err == nil {
 			if !strings.Contains(string(body), bridgePageMarker) {
-				return fmt.Errorf("bridge served the public stub (%d bytes): capability rejected", len(body))
+				return fmt.Errorf("bridge served an unexpected page (%d bytes)", len(body))
 			}
 			return nil
+		}
+		if errors.Is(err, errCapabilityRejected) {
+			return err
 		}
 		lastErr = err
 		select {
@@ -88,6 +92,9 @@ func probeBridge(ctx context.Context, domain, target string) ([]byte, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, errCapabilityRejected
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("unexpected status %d", resp.StatusCode)
 	}

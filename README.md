@@ -41,8 +41,9 @@ else to `127.0.0.1:8442`, where the node's own domain is served and any other
 SNI is rejected with `ssl_reject_handshake on;`.
 
 The remaining loopback listeners are `10001-10004` (VLESS transports), `8440`
-(non-proxy_protocol HTTPS fallback for self-SNI Reality), `8441` (Hysteria2
-masquerade 404), `2397` (`webproxy-cascade` direct inbound when Telegram
+(non-proxy_protocol HTTPS fallback for self-SNI Reality), `8441` (stock 404
+for the Hysteria2 masquerade and wrong bridge capabilities), `2397`
+(`webproxy-cascade` direct inbound when Telegram
 routing is on), `2398` (plain `mtproto-proxy` backend for `tproxy-server` on
 `8080`), `2400` (`egress-probe` socks inbound for `raw doctor`), and `3053`
 (CoreDNS DoH).
@@ -58,8 +59,11 @@ with `raw set-dns`) to avoid RU plain UDP/53 interception and stay independent
 of popular public DoH.
 
 The public listener has no landing page or health API. Unknown paths get
-nginx's stock 404. Subscription requests skip access logging and use a rate
-limit. Known preview bots and crawlers receive 404. Treat the URL as a
+nginx's stock 404, and so does a wrong bridge capability. Subscription requests
+skip access logging. Subscriptions and DoH have separate per-address rate limits.
+With Reality on the node's own domain (no `set-sni`) nginx sees every TCP client
+as `127.0.0.1`: these limits and fail2ban cannot tell clients apart there.
+Known preview bots and crawlers receive 404. Treat the URL as a
 credential even when a messenger preview fails. Unauthenticated HTTP/3
 probes on UDP 443 get the same stock 404, through the Hysteria2 masquerade;
 the masquerade is not rendered when a salamander obfs password is set,
@@ -110,7 +114,7 @@ transport paths and proxy secrets, and seeds a client named `admin` (set
 | `LOG_LEVEL`, `SINGBOX_LOG_LEVEL` | Separate log levels for raw and sing-box, defaulting to info and warn. |
 | `TZ` | Defaults to Europe/Moscow. |
 
-The image builds sing-box Extended with the local sing-vmess mux fix.
+The image builds sing-box Extended with local fixes for mux and reload leaks.
 `raw singbox-version <ver>` installs an upstream binary on the persistent
 volume. That override survives image updates and lacks the image patch.
 `raw singbox-version --reset` selects the image binary again.
@@ -142,7 +146,7 @@ raw add phone               # inherit active protocols and print a subscription 
 raw add tablet --protocols vless-ws,hysteria2 # explicit allowlist
 raw list                    # clients with subscription URLs and disabled markers
 raw qr phone                # print a client's subscription URL as an ASCII QR code
-raw awg-conf router         # print a standard AmneziaWG .conf for routers and native clients
+raw awg-conf router         # print an AmneziaWG 3.1 .conf for routers and native clients
 raw disable phone           # turn a client off without losing UUID, AWG keys or sub token
 raw enable phone            # re-enable a disabled client
 raw del phone --yes         # remove a client and its subscription file

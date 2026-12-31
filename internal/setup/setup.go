@@ -18,7 +18,6 @@ import (
 	"github.com/rawizhere/uncut-core/internal/db"
 	"github.com/rawizhere/uncut-core/internal/nginx"
 	"github.com/rawizhere/uncut-core/internal/singbox"
-	"github.com/rawizhere/uncut-core/internal/tproxy"
 	"github.com/rawizhere/uncut-core/internal/transport"
 	"github.com/rawizhere/uncut-core/internal/updater"
 )
@@ -31,7 +30,6 @@ type Options struct {
 	LogDir             string
 	NginxConfDir       string
 	NginxStreamConfDir string
-	TProxyPublicDir    string
 	RuleSetDir         string
 	LogLevel           string
 	// CheckSingBox and CheckNginx override the external config validation binaries in tests.
@@ -48,7 +46,6 @@ func DefaultOptions(dataDir, installDir string) Options {
 		LogDir:             filepath.Join(dataDir, "logs", "nginx"),
 		NginxConfDir:       nginx.DefaultConfDir,
 		NginxStreamConfDir: nginx.StreamConfDir,
-		TProxyPublicDir:    tproxy.DefaultPublicDir,
 		RuleSetDir:         singbox.RuleSetDir,
 		LogLevel:           cmp.Or(os.Getenv("SINGBOX_LOG_LEVEL"), "warn"),
 	}

@@ -1,0 +1,38 @@
+diff --git a/cmd/sing-box/cmd_check.go b/cmd/sing-box/cmd_check.go
+index ac9d41c..5f3055e 100644
+--- a/cmd/sing-box/cmd_check.go
++++ b/cmd/sing-box/cmd_check.go
+@@ -5,6 +5,7 @@ import (
+ 
+ 	"github.com/sagernet/sing-box"
+ 	"github.com/sagernet/sing-box/log"
++	"github.com/sagernet/sing/common"
+ 	"github.com/sagernet/sing/service"
+ 
+ 	"github.com/spf13/cobra"
+@@ -38,6 +39,10 @@ func check() error {
+ 	})
+ 	if err == nil {
+ 		instance.Close()
++		// Cleanups are registered on start, so an endpoint that was only created still holds its network stack.
++		for _, endpoint := range instance.Endpoint().Endpoints() {
++			_ = common.Close(endpoint)
++		}
+ 	}
+ 	cancel()
+ 	return err
+diff --git a/protocol/wireguard/endpoint.go b/protocol/wireguard/endpoint.go
+index ee12859..1b5f4ec 100644
+--- a/protocol/wireguard/endpoint.go
++++ b/protocol/wireguard/endpoint.go
+@@ -189,6 +189,10 @@ func (w *Endpoint) Start(stage adapter.StartStage, scope *adapter.Scope) error {
+ 	return nil
+ }
+ 
++func (w *Endpoint) Close() error {
++	return w.endpoint.Close()
++}
++
+ func (w *Endpoint) MultiplexEnabled() bool {
+ 	return true
+ }

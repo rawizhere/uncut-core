@@ -48,22 +48,21 @@ RUN CGO_ENABLED=0 GOOS=linux \
     go build -ldflags="-s -w -X github.com/rawizhere/uncut-core/internal/config.Version=${VERSION}" \
     -trimpath -o raw ./cmd/uncut
 
-# Sing-Box Extended builder (pinned + local vless/service.go mux leak fix).
-# Keeping the patch in-image avoids silent OOM leaks on clean deploys and image upgrades;
-# `raw singbox-version <ver>` downloads unpatched upstream releases to the volume until --reset.
 FROM golang:1.27-alpine AS singbox-builder
 
 RUN apk add --no-cache git ca-certificates
 
 ARG SINGBOX_EXT_VERSION=1.14.10-extended-2.7.6
 ARG SINGVMESS_EXT_VERSION=v0.2.9-extended-1.0.3
-ARG SINGBOX_MUXFIX_REV=muxfix.1
+ARG SINGBOX_MUXFIX_REV=muxfix.3
 
-COPY patches/sing-vmess-muxfix.patch /tmp/sing-vmess-muxfix.patch
+COPY patches/sing-vmess-muxfix.patch patches/sing-box-reload-leak.patch /tmp/
 RUN git clone --depth 1 --branch "${SINGVMESS_EXT_VERSION}" https://github.com/shtorm-7/sing-vmess.git /tmp/sing-vmess \
     && git -C /tmp/sing-vmess apply /tmp/sing-vmess-muxfix.patch \
+    && (cd /tmp/sing-vmess && CGO_ENABLED=0 go test ./vless) \
     && git clone --depth 1 --branch "v${SINGBOX_EXT_VERSION}" https://github.com/shtorm-7/sing-box-extended.git /tmp/sing-box-extended \
     && cd /tmp/sing-box-extended \
+    && git apply /tmp/sing-box-reload-leak.patch \
     && go mod edit -replace github.com/sagernet/sing-vmess=/tmp/sing-vmess \
     && mkdir -p /build \
     && TAGS=$(tr ',' '\n' < release/DEFAULT_BUILD_TAGS_OTHERS | grep -vx 'with_admin_panel' | tr '\n' ',' | sed 's/^,//; s/,$//') \
@@ -135,7 +134,7 @@ COPY deployments/logrotate.conf /etc/logrotate.d/uncut-nginx
 
 RUN chmod +x /app/start.sh /usr/local/bin/raw /usr/local/bin/tproxy-server /usr/local/bin/sing-box /usr/local/bin/mtproto-proxy \
     && rm -f /etc/nginx/sites-enabled/* /etc/nginx/sites-available/* /etc/nginx/conf.d/* /etc/nginx/http.d/* \
-    && mkdir -p /opt/uncut/data/logs /opt/sing-box /etc/nginx/conf.d /var/www/cdn /etc/nginx/snippets /etc/mtproxy /srv/tproxy-site /var/www/html
+    && mkdir -p /opt/uncut/data/logs /opt/sing-box /etc/nginx/conf.d /var/www/cdn /etc/nginx/snippets /etc/mtproxy /var/www/html
 
 WORKDIR /app
 

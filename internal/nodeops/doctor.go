@@ -422,7 +422,7 @@ func (e doctorEnv) checkHysteriaMasquerade(ctx context.Context, settings config.
 	if settings.Hysteria2Obfs != "" {
 		return Check{Name: "hysteria2 masquerade", Pass: true, Detail: "salamander obfs on, masquerade off"}
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/", config.Ports.H3Masq), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("http://127.0.0.1:%d/", config.Ports.Stock404), nil)
 	if err != nil {
 		return Check{Name: "hysteria2 masquerade", Detail: err.Error()}
 	}
