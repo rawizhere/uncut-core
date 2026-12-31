@@ -441,7 +441,12 @@ func (a *applier) reconcile(ctx context.Context, s config.Settings, changes setu
 	}
 	probe := ""
 	if slices.Contains(moved, "sing-box") {
-		probe = specs[0].ProbeAddr
+		for _, spec := range specs {
+			if spec.Name == "sing-box" {
+				probe = spec.ProbeAddr
+				break
+			}
+		}
 	}
 	return a.waitReady(ctx, a.sup, moved, probe)
 }

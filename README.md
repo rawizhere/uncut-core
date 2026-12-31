@@ -205,8 +205,9 @@ this override has no effect on a cascade entry. Use `inherit` to clear it.
 
 ### Applying changes
 
-The CLI saves settings and clients in SQLite and requests a rebuild via
-`POST 127.0.0.1:8088/reload`. The daemon reads one snapshot, renders the
+The CLI saves settings and clients in SQLite and requests a rebuild over
+the daemon's Unix control socket (`daemon.sock`; `127.0.0.1:8088/healthz` is
+read-only). The daemon reads one snapshot, renders the
 files, runs the applicable `sing-box check` and `nginx -t` checks, then
 updates services. It checks process status and the configured sing-box
 loopback listener before publishing changed subscriptions. Certificate or

@@ -2,7 +2,7 @@
 enabled = true
 port = http,https
 filter = uncut-honeypot
-logpath = /opt/uncut/data/logs/nginx/access.log
+logpath = /opt/uncut/data/logs/nginx/probe.log
 maxretry = 1
 bantime = 86400
 findtime = 600

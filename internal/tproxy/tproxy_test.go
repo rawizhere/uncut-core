@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -89,5 +90,29 @@ func TestEnsureTokenKeyRejectsSymlink(t *testing.T) {
 	}
 	if err := ensureTokenKey(link); err == nil {
 		t.Fatal("expected error for symlink token key")
+	}
+}
+
+func TestEnsureTokenKeyConcurrent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "token.key")
+	const workers = 8
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- ensureTokenKey(path)
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent ensureTokenKey failed: %v", err)
+		}
+	}
+	if err := validateTokenKey(path); err != nil {
+		t.Fatalf("validateTokenKey: %v", err)
 	}
 }

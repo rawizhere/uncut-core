@@ -100,7 +100,7 @@ func GenerateConfig(settings config.Settings, clients []config.Client, opts Rend
 			"servers": []map[string]any{{"type": "local", "tag": "local"}},
 			"final":   "local",
 		}
-		route = directRoute(awg, allowCascadedWebProxy)
+		route = directRoute(allowCascadedWebProxy)
 	}
 	out["route"] = route
 
@@ -643,7 +643,7 @@ func mtprotoBridgeDirectRule() map[string]any {
 	return map[string]any{"ip_cidr": []string{"127.0.0.1/32"}, "port": []int{config.Ports.MTProtoBridge}, "outbound": "direct"}
 }
 
-func directRoute(awg, allowCascadedWebProxy bool) map[string]any {
+func directRoute(allowCascadedWebProxy bool) map[string]any {
 	var rules []map[string]any
 	if allowCascadedWebProxy {
 		rules = append(rules, mtprotoBridgeDirectRule())
@@ -652,9 +652,6 @@ func directRoute(awg, allowCascadedWebProxy bool) map[string]any {
 		map[string]any{"action": "resolve"},
 		map[string]any{"ip_is_private": true, "action": "reject"},
 	)
-	if awg {
-		rules = append(rules, map[string]any{"inbound": "amneziawg-in", "outbound": "direct"})
-	}
 	return map[string]any{
 		"default_domain_resolver": "local",
 		"rules":                   rules,

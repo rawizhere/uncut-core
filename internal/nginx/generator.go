@@ -384,7 +384,7 @@ server {
     }
 
 {{end}}{{if .WebProxy}}    location /api/v1/ {
-        access_log off;
+        access_log {{.LogDir}}/probe.log combined if=$log_probe;
         proxy_pass http://tproxy_backend;
         # tproxy's own error page must not stand out from any other miss; error_page maps it to stock 404.
         proxy_intercept_errors on;

@@ -173,6 +173,8 @@ func (s *Supervisor) start(p *process) (<-chan struct{}, error) {
 	}
 	spec := p.spec
 	cmd := exec.Command(spec.Command, spec.Args...)
+	// Isolate each managed service in its own process group so force-killing a master (e.g. nginx) also cleans up workers.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// Bounds Wait when a grandchild keeps the output pipes open after the child exits.
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Dir = spec.Dir
@@ -222,9 +224,18 @@ func (s *Supervisor) start(p *process) (<-chan struct{}, error) {
 	return exit, nil
 }
 
+func signalGroup(proc *os.Process, sig syscall.Signal) {
+	if proc == nil {
+		return
+	}
+	if err := syscall.Kill(-proc.Pid, sig); err != nil {
+		_ = proc.Signal(sig)
+	}
+}
+
 // terminate sends SIGTERM, then SIGKILL after the grace; daemon shutdown shortens the grace to stay under docker's 10s kill.
 func (s *Supervisor) terminate(p *process, exit <-chan struct{}) {
-	_ = p.proc.Signal(syscall.SIGTERM)
+	signalGroup(p.proc, syscall.SIGTERM)
 	select {
 	case <-exit:
 		return
@@ -236,7 +247,7 @@ func (s *Supervisor) terminate(p *process, exit <-chan struct{}) {
 		case <-time.After(shutdownGrace):
 		}
 	}
-	_ = p.proc.Kill()
+	signalGroup(p.proc, syscall.SIGKILL)
 	<-exit
 }
 
@@ -424,7 +435,7 @@ func (s *Supervisor) watchProbes() {
 				t.p.probeFails++
 				if t.p.probeFails == maxProbeFails {
 					slog.Warn("Liveness probe failed repeatedly, killing process", "process", t.name, "addr", t.addr)
-					_ = t.p.proc.Kill()
+					signalGroup(t.p.proc, syscall.SIGKILL)
 				}
 			}
 			s.mu.Unlock()

@@ -39,6 +39,7 @@ func TestServerConfigHardeningAndBots(t *testing.T) {
 		"proxy_set_header Connection $connection_upgrade;",
 		"proxy_intercept_errors on;",
 		"proxy_set_header X-Forwarded-Proto $scheme;",
+		"location /api/v1/ {\n        access_log /opt/uncut/data/logs/nginx/probe.log combined if=$log_probe;",
 	} {
 		if !strings.Contains(cfg, want) {
 			t.Errorf("generated nginx config missing %q", want)

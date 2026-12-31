@@ -139,16 +139,24 @@ func ensureSiteIndex(publicDir string) error {
 	return config.WriteFileAtomic(indexPath, []byte(indexHTML), 0o644)
 }
 
+func validateTokenKey(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
+		return errors.New("expected a regular token key with mode 0600")
+	}
+	if info.Size() != 32 {
+		return fmt.Errorf("token key %s has %d bytes, want 32", path, info.Size())
+	}
+	return nil
+}
+
 // ensureTokenKey provisions a persistent 32-byte key file required by tproxy-server (>= d98eea77) for local carrier token signing.
 func ensureTokenKey(path string) error {
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
-			return errors.New("expected a regular token key with mode 0600")
-		}
-		if info.Size() == 32 {
-			return nil
-		}
-		return fmt.Errorf("token key %s has %d bytes, want 32", path, info.Size())
+	if err := validateTokenKey(path); err == nil {
+		return nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -165,7 +173,13 @@ func ensureTokenKey(path string) error {
 	if err = errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	return os.Link(f.Name(), path)
+	if err := os.Link(f.Name(), path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return validateTokenKey(path)
+		}
+		return err
+	}
+	return nil
 }
 
 // DefaultPublicDir is where the operator-owned public site lives on a node.

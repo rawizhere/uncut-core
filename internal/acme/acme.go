@@ -227,6 +227,19 @@ func (m *Manager) Install(cert, key []byte) error {
 	}
 	current := filepath.Join(root, "current")
 	old, _ := os.Readlink(current)
+	_, certStatErr := os.Lstat(m.CertPath())
+	_, keyStatErr := os.Lstat(m.KeyPath())
+	fresh := old == "" && errors.Is(certStatErr, os.ErrNotExist) && errors.Is(keyStatErr, os.ErrNotExist)
+	if fresh {
+		next := filepath.Join(dir, "next")
+		if err = os.Symlink(filepath.Base(dir), next); err != nil {
+			return err
+		}
+		if err = os.Rename(next, current); err != nil {
+			return err
+		}
+		published = true
+	}
 	for path, name := range map[string]string{m.CertPath(): "cert", m.KeyPath(): "key"} {
 		target := filepath.Join(filepath.Base(root), "current", name)
 		if link, _ := os.Readlink(path); link == target {
@@ -259,14 +272,16 @@ func (m *Manager) Install(cert, key []byte) error {
 			return err
 		}
 	}
-	next := filepath.Join(dir, "next")
-	if err = os.Symlink(filepath.Base(dir), next); err != nil {
-		return err
+	if !fresh {
+		next := filepath.Join(dir, "next")
+		if err = os.Symlink(filepath.Base(dir), next); err != nil {
+			return err
+		}
+		if err = os.Rename(next, current); err != nil {
+			return err
+		}
+		published = true
 	}
-	if err = os.Rename(next, current); err != nil {
-		return err
-	}
-	published = true
 	if strings.HasPrefix(old, "pair-") && filepath.Base(old) == old {
 		_ = os.RemoveAll(filepath.Join(root, old))
 	}

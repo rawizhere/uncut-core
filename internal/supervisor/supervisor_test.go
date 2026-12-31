@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -18,6 +20,13 @@ import (
 func TestHelperProcess(t *testing.T) {
 	if os.Getenv("GO_WANT_HELPER_PROCESS") != "1" {
 		return
+	}
+	if pidFile := os.Getenv("HELPER_CHILD_PID_FILE"); pidFile != "" {
+		child := exec.Command("sleep", "30")
+		if err := child.Start(); err != nil {
+			os.Exit(2)
+		}
+		_ = os.WriteFile(pidFile, []byte(strconv.Itoa(child.Process.Pid)), 0o600)
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
@@ -212,5 +221,57 @@ func TestReconcile(t *testing.T) {
 	step(nil, []ProcessSpec{a})
 	if status := sup.GetStatus(); len(status) != 1 || !status["a"] {
 		t.Fatalf("status = %v, want only a", status)
+	}
+}
+
+func TestTerminateCleansProcessGroup(t *testing.T) {
+	sup := New()
+	defer sup.StopAll()
+
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	spec := helperSpec(t, "pgroup")
+	spec.Env = append(spec.Env, "HELPER_CHILD_PID_FILE="+pidFile)
+	if _, err := sup.Reconcile(t.Context(), []ProcessSpec{spec}); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+
+	var childPID int
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if raw, err := os.ReadFile(pidFile); err == nil {
+			if pid, err := strconv.Atoi(strings.TrimSpace(string(raw))); err == nil && pid > 0 {
+				childPID = pid
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if childPID == 0 {
+		t.Fatal("grandchild PID was not written")
+	}
+
+	if err := sup.Remove(t.Context(), "pgroup"); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+
+	// Grandchild must not survive process-group termination (wait briefly for init/subreaper reaping).
+	dead := false
+	reapDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(reapDeadline) {
+		err := syscall.Kill(childPID, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			dead = true
+			break
+		}
+		// On Linux a zombie still responds to kill(pid, 0) until reaped; check /proc/<pid>/stat state.
+		if stat, rerr := os.ReadFile(fmt.Sprintf("/proc/%d/stat", childPID)); rerr == nil && strings.Contains(string(stat), ") Z ") {
+			dead = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !dead {
+		_ = syscall.Kill(childPID, syscall.SIGKILL)
+		t.Fatalf("grandchild pid %d survived supervisor Remove", childPID)
 	}
 }

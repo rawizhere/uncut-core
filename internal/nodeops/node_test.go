@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -241,5 +242,17 @@ func TestParseWARPRegistration(t *testing.T) {
 		if _, err := parseWARPRegistration(strings.NewReader(bad), "priv"); err == nil {
 			t.Errorf("accepted %s", bad)
 		}
+	}
+}
+
+func TestGetInfoResolvesDefaultProtocols(t *testing.T) {
+	node, _, _ := newTestNode(t)
+	info, err := node.GetInfo()
+	if err != nil {
+		t.Fatalf("GetInfo: %v", err)
+	}
+	want := config.DefaultProtocolNames()
+	if !slices.Equal(info.Protocols, want) {
+		t.Fatalf("info.Protocols = %v, want %v", info.Protocols, want)
 	}
 }

@@ -348,7 +348,7 @@ func (n *Node) GetInfo() (*Info, error) {
 		Domain:               settings.Domain,
 		TLSPort:              tlsPort,
 		TransportRev:         settings.Transport.Rev(),
-		Protocols:            settings.Protocols,
+		Protocols:            config.ResolveProtocols(settings.Protocols),
 		Clients:              clients,
 		CertExpires:          certExpires,
 		Egress:               egressMode(settings),

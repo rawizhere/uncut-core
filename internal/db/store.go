@@ -492,12 +492,16 @@ func writeClient(ctx context.Context, db executor, query string, client config.C
 	if err != nil {
 		return fmt.Errorf("marshal client protocols: %w", err)
 	}
-	awgBytes, err := json.Marshal(client.AWG)
-	if err != nil {
-		return fmt.Errorf("marshal client awg: %w", err)
+	var awgJSON string
+	if client.AWG != nil {
+		awgBytes, err := json.Marshal(client.AWG)
+		if err != nil {
+			return fmt.Errorf("marshal client awg: %w", err)
+		}
+		awgJSON = string(awgBytes)
 	}
 
-	result, err := db.ExecContext(ctx, query, client.UUID, client.Name, client.Password, client.SubHash, string(protosBytes), client.ProtocolsExplicit, string(awgBytes), client.Disabled, client.Egress, client.CreatedAt.Format(time.RFC3339))
+	result, err := db.ExecContext(ctx, query, client.UUID, client.Name, client.Password, client.SubHash, string(protosBytes), client.ProtocolsExplicit, awgJSON, client.Disabled, client.Egress, client.CreatedAt.Format(time.RFC3339))
 	if err != nil {
 		return err
 	}

@@ -195,3 +195,33 @@ func TestBackupAndRestore(t *testing.T) {
 		t.Fatal("restore failed", err)
 	}
 }
+
+func TestWriteClientNilAWGStoredEmpty(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "node.db")
+	s, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+
+	c := config.Client{
+		UUID:     "00000000-0000-0000-0000-000000000001",
+		Name:     "noawg",
+		Password: "secret",
+		SubHash:  "subhash",
+	}
+	if err := s.InsertClient(t.Context(), c); err != nil {
+		t.Fatalf("InsertClient: %v", err)
+	}
+	var rawAWG string
+	if err := s.db.QueryRow("SELECT awg FROM clients WHERE uuid = ?", c.UUID).Scan(&rawAWG); err != nil {
+		t.Fatalf("query raw awg: %v", err)
+	}
+	if rawAWG != "" {
+		t.Fatalf("raw awg = %q, want empty string", rawAWG)
+	}
+	got, err := s.GetClientByUUID(c.UUID)
+	if err != nil || got.AWG != nil {
+		t.Fatalf("GetClientByUUID: err=%v awg=%v", err, got.AWG)
+	}
+}
