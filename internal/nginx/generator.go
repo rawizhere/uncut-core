@@ -13,6 +13,8 @@ import (
 const (
 	subsZoneName = "anti_subs"
 	subsRate     = "10r/s"
+	dohZoneName  = "anti_doh"
+	dohRate      = "50r/s"
 
 	DefaultConfDir = "/etc/nginx/conf.d"
 	// StreamConfDir sits at nginx MAIN context; conf.d is http-only.
@@ -32,6 +34,16 @@ type RenderOptions struct {
 	HasCert       bool
 }
 
+// nginx rejects map_hash_bucket_size after any map.
+const limitsConf = `map_hash_bucket_size 64;
+map $remote_addr $uncut_limit_key {
+    default   $binary_remote_addr;
+    127.0.0.1 "";
+}
+limit_req_zone $uncut_limit_key zone=%s:10m rate=%s;
+limit_req_zone $uncut_limit_key zone=%s:10m rate=%s;
+`
+
 // Files renders all nginx config files by target path with no filesystem side effects.
 func Files(opts RenderOptions) (map[string][]byte, error) {
 	confDir := cmp.Or(opts.ConfDir, DefaultConfDir)
@@ -47,7 +59,7 @@ func Files(opts RenderOptions) (map[string][]byte, error) {
 	return map[string][]byte{
 		filepath.Join(confDir, "uncut.conf"):           []byte(serverBody),
 		filepath.Join(streamDir, StreamFileName):       []byte(streamBody),
-		filepath.Join(confDir, "00-uncut-limits.conf"): fmt.Appendf(nil, "limit_req_zone $binary_remote_addr zone=%s:10m rate=%s;\n", subsZoneName, subsRate),
+		filepath.Join(confDir, "00-uncut-limits.conf"): fmt.Appendf(nil, limitsConf, subsZoneName, subsRate, dohZoneName, dohRate),
 	}, nil
 }
 
@@ -132,6 +144,7 @@ func GenerateServerConfig(opts RenderOptions) (string, error) {
 		InstallDir:   opts.InstallDir,
 		SubLocation:  s.Transport.SubLocation(),
 		SubsZone:     subsZoneName,
+		DoHZone:      dohZoneName,
 		SubsDir:      opts.SubsDir,
 		DoHPath:      s.Transport.DoHPath(),
 		XHTTPPath:    s.Transport.XHTTP,
@@ -169,8 +182,7 @@ var serverTemplate = template.Must(template.New("uncut").Parse(`{{if .XHTTP}}ups
     keepalive_timeout 120s;
 }
 
-{{end}}map_hash_bucket_size 64;
-server_names_hash_bucket_size 64;
+{{end}}server_names_hash_bucket_size 64;
 
 map $http_upgrade $connection_upgrade {
     default upgrade;
@@ -225,8 +237,7 @@ server {
 }
 
 server {
-    # Hysteria2 masquerade backend: sing-box forwards unauthenticated h3 probes here; headers and stock 404 match the TCP side.
-    listen 127.0.0.1:{{.Ports.H3Masq}};
+    listen 127.0.0.1:{{.Ports.Stock404}};
     server_tokens off;
     access_log off;
     error_log {{.LogDir}}/error.log warn;
@@ -315,7 +326,9 @@ server {
 
 {{if .DoH}}    location = {{.DoHPath}} {
         access_log off;
-        limit_req zone={{.SubsZone}} burst=20 nodelay;
+        limit_req zone={{.DoHZone}} burst=200 nodelay;
+        # fail2ban's nginx-limit-req filter bans on every logged limit line.
+        limit_req_log_level info;
         proxy_pass http://doh_backend/dns-query;
         proxy_http_version 1.1;
         proxy_set_header Connection "";
@@ -328,7 +341,6 @@ server {
         proxy_set_header Connection "";
         proxy_buffering off;
         proxy_request_buffering off;
-        proxy_ignore_client_abort on;
         proxy_next_upstream off;
         tcp_nodelay on;
         client_max_body_size 0;
@@ -438,6 +450,7 @@ type serverData struct {
 	InstallDir               string
 	SubLocation              string
 	SubsZone                 string
+	DoHZone                  string
 	SubsDir                  string
 	DoHPath                  string
 	XHTTPPath                string

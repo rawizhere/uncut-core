@@ -69,7 +69,7 @@ const (
 var Ports = LoopbackPorts{
 	WS: 10001, XHTTP: 10002, GRPC: 10003, Upgrade: 10004,
 	Reality: 8443, RealityProxyStrip: 18443,
-	HTTPSBackend: 8442, HTTPSFallback: 8440, H3Masq: 8441,
+	HTTPSBackend: 8442, HTTPSFallback: 8440, Stock404: 8441,
 	MTProtoBridge: 2398, MTProtoTLS: 2399, MTProtoProxyStrip: 12399, MTProtoCascade: 2397,
 	DoH: 3053, EgressProbe: 2400,
 }
@@ -86,8 +86,8 @@ type LoopbackPorts struct {
 	Reality, RealityProxyStrip int
 	// HTTPSBackend receives proxy_protocol traffic from the 443 splitter; HTTPSFallback serves direct loopback handshakes without proxy_protocol.
 	HTTPSBackend, HTTPSFallback int
-	// H3Masq is the nginx loopback 404 that sing-box masquerades unauthenticated h3 probes to.
-	H3Masq int
+	// Stock404 is the nginx loopback 404 shown for unauthenticated h3 probes and wrong bridge capabilities.
+	Stock404 int
 	// MTProtoBridge is the plain mtproto-proxy only tproxy reaches; MTProtoTLS the sing-box FakeTLS inbound; MTProtoProxyStrip strips proxy_protocol; MTProtoCascade is the sing-box direct inbound forwarding tproxy through upstream.
 	MTProtoBridge, MTProtoTLS, MTProtoProxyStrip, MTProtoCascade int
 	DoH                                                          int

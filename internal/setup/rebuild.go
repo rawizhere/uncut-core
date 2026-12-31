@@ -138,10 +138,10 @@ func RebuildAll(ctx context.Context, store *db.Store, opts Options, force Change
 	}
 	var tp map[string][]byte
 	if s.WebProxyEnabled() {
-		if err := tproxy.EnsureRuntimeFiles(opts.InstallDir, opts.TProxyPublicDir); err != nil {
+		if err := tproxy.EnsureRuntimeFiles(opts.InstallDir); err != nil {
 			return fmt.Errorf("prepare tproxy: %w", err)
 		}
-		tp, err = tproxy.Files(opts.InstallDir, s.Domain, s.WebProxySecret, s.WebProxyBackend(), opts.TProxyPublicDir)
+		tp, err = tproxy.Files(opts.InstallDir, s.Domain, s.WebProxySecret, s.WebProxyBackend())
 		if err != nil {
 			return fmt.Errorf("render tproxy: %w", err)
 		}

@@ -3,6 +3,7 @@ package tproxy
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -89,5 +90,21 @@ func TestEnsureTokenKeyRejectsSymlink(t *testing.T) {
 	}
 	if err := ensureTokenKey(link); err == nil {
 		t.Fatal("expected error for symlink token key")
+	}
+}
+
+func TestRejectedCapability(t *testing.T) {
+	files, err := Files("/opt/sing-box", "node.example.com", "secret", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg := files["/opt/sing-box/tproxy/config.json"]; !bytes.Contains(cfg, []byte(`"public_upstream": "http://127.0.0.1:8441"`)) {
+		t.Errorf("unexpected public upstream:\n%s", cfg)
+	}
+
+	srv := httptest.NewServer(http.NotFoundHandler())
+	defer srv.Close()
+	if _, err := probeBridge(context.Background(), "node.example.com", srv.URL); !errors.Is(err, errCapabilityRejected) {
+		t.Errorf("got %v, want a rejected capability", err)
 	}
 }

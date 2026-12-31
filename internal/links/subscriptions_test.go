@@ -41,6 +41,8 @@ func TestGenerateAmneziaWGConf(t *testing.T) {
 		"DNS = 9.9.9.9, 149.112.112.112",
 		"Jc = 4",
 		"H4 = 400004",
+		"\nHeaderProtectionKey = headerKey==\n",
+		"\nContentPaddingAddition = 0-32\n",
 		"[Peer]",
 		"PublicKey = serverPubKey==",
 		"PresharedKey = presharedKey==",

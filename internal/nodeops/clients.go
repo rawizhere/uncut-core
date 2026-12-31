@@ -95,7 +95,7 @@ func (n *Node) ClientQR(name string) (subURL, qr string, err error) {
 	return subURL, qr, nil
 }
 
-// ClientAWGConf renders a standard AmneziaWG .conf file for the named client.
+// ClientAWGConf renders an AmneziaWG 3.1 .conf file for the named client.
 func (n *Node) ClientAWGConf(name string) (string, error) {
 	client, err := n.findClient(name)
 	if err != nil {

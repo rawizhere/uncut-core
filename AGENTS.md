@@ -22,8 +22,9 @@ Operator and navigation guide for `uncut-core`: one Go binary (`raw`) renders ng
 - `internal/tui/` — interactive `raw menu`, client details, maintenance and egress screens. Use the same nodeops handlers as the CLI.
 - `internal/acme/` — certificate issuance and renewal in the final third of certificate lifetime. `internal/updater/` selects the optional volume binary ahead of the patched image build.
 - `internal/tproxy/` — bridge files, token provisioning and backend checks. `internal/system/` collects host information.
-- `patches/sing-vmess-muxfix.patch` — applied during the image build. Check Dockerfile pins together with the patch. A volume override survives image updates.
-- `deployments/` — `Dockerfile`, `docker-compose.yml`, `install.sh`, `host.sh`, `start.sh`, `logrotate.conf`, `fail2ban/`, `OPERATIONS.md`.
+- `patches/sing-vmess-muxfix.patch` — applied during the image build. Its regression test runs during that build. `patches/sing-box-reload-leak.patch` frees the endpoints sing-box builds only to check a config on reload, covered by `TestReload` in `internal/leaktest`. Check Dockerfile pins together with the patches. A volume override survives image updates.
+- `internal/leaktest/` — abandons client sessions on every protocol except AmneziaWG against a real nginx and sing-box. Skipped by `go test`, run it on a built image with `deployments/leaktest.sh <image> [sessions]`.
+- `deployments/` — `Dockerfile`, `docker-compose.yml`, `install.sh`, `host.sh`, `start.sh`, `leaktest.sh`, `logrotate.conf`, `fail2ban/`, `OPERATIONS.md`.
 - Live node paths: compose dir `/opt/uncut/uncut-core/deployments` (`.env`), volumes `/opt/uncut/data` (`uncut.db`, `logs/`, backups) and `/opt/uncut/install` (`/opt/sing-box` in container: `config.json`, `certs/`, optional `bin/sing-box`), container nginx stream `/etc/nginx/stream-conf.d/uncut-stream.conf`, subscriptions `/var/www/cdn/subs/<sub_hash>` (base64).
 - `raw list --json` returns `clients`, `domain` and `mtproto_raw_secret`. Each client has `name`, `uuid`, `sub_hash`, `subscription` and optional `protocols`, `protocols_explicit`, `disabled`, `egress`. Keep credentials, QR payloads and private keys out of logs and examples.
 

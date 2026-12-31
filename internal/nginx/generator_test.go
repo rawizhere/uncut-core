@@ -97,3 +97,24 @@ func TestStreamConfigAndFiles(t *testing.T) {
 		t.Fatalf("Files returned %d files, want 3", len(files))
 	}
 }
+
+func TestRateLimits(t *testing.T) {
+	opts := baseRenderOpts()
+	files, err := nginx.Files(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limits := string(files[nginx.DefaultConfDir+"/00-uncut-limits.conf"])
+	for _, want := range []string{`127.0.0.1 "";`, "$uncut_limit_key zone=anti_subs:", "$uncut_limit_key zone=anti_doh:"} {
+		if !strings.Contains(limits, want) {
+			t.Errorf("limits missing %q:\n%s", want, limits)
+		}
+	}
+	server := string(files[nginx.DefaultConfDir+"/uncut.conf"])
+	if !strings.HasPrefix(limits, "map_hash_bucket_size ") || strings.Contains(server, "map_hash_bucket_size") {
+		t.Error("map_hash_bucket_size must come before the first map")
+	}
+	if strings.Count(server, "limit_req zone=anti_subs ") != 1 || strings.Count(server, "limit_req zone=anti_doh ") != 1 {
+		t.Error("subscriptions and DoH must each use their own limit")
+	}
+}

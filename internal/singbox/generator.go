@@ -351,7 +351,7 @@ func generateInbound(proto string, settings config.Settings, clients []config.Cl
 			inbound["obfs"] = map[string]any{"type": "salamander", "password": settings.Hysteria2Obfs}
 		} else {
 			// Masquerade answers unauthenticated h3 probes with the same stock 404 as TCP; salamander hides the HTTP layer, so the two never render together.
-			inbound["masquerade"] = map[string]any{"type": "proxy", "url": fmt.Sprintf("http://127.0.0.1:%d", config.Ports.H3Masq)}
+			inbound["masquerade"] = map[string]any{"type": "proxy", "url": fmt.Sprintf("http://127.0.0.1:%d", config.Ports.Stock404)}
 		}
 		return inbound, nil
 	}
